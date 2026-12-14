@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101824">
+  <meta name="description" content="Soundboard sportiva offline per riprodurre musica ed effetti audio durante eventi e partite.">
+  <title>CourtSide Soundboard</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <div class="brand-mark"><span>CS</span></div>
+        <div class="brand-copy">
+          <div class="brand-name">COURTSIDE <span>SOUNDBOARD</span></div>
+          <div class="brand-subtitle">SPORT EVENT AUDIO CONTROL</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <div class="system-status"><span class="status-dot"></span><span id="connection-label">OFFLINE READY</span></div>
+        <button id="install-button" class="btn btn-quiet hidden" type="button">INSTALLA APP</button>
+        <button id="settings-button" class="icon-btn" type="button" title="Impostazioni" aria-label="Impostazioni">⚙</button>
+      </div>
+    </header>
+
+    <div class="app-layout">
+      <aside class="sidebar">
+        <div class="sidebar-section">
+          <div class="section-eyebrow">WORKSPACE</div>
+          <button class="nav-item active" data-view="board"><span class="nav-icon">▦</span> Soundboard <span class="nav-count" id="button-count">40</span></button>
+          <button class="nav-item" data-view="library"><span class="nav-icon">♫</span> Libreria audio <span class="nav-count" id="track-count">0</span></button>
+          <button class="nav-item" data-view="playlists"><span class="nav-icon">☷</span> Playlist <span class="nav-count" id="playlist-count">0</span></button>
+          <button class="nav-item" data-view="presets"><span class="nav-icon">▤</span> Preset <span class="nav-count" id="preset-count">1</span></button>
+        </div>
+        <div class="sidebar-section sidebar-tools">
+          <div class="section-eyebrow">STRUMENTI</div>
+          <button class="nav-item" data-action="queue"><span class="nav-icon">⇥</span> Coda di riproduzione <span class="nav-count" id="queue-count">0</span></button>
+          <button class="nav-item" data-action="plugins"><span class="nav-icon">◫</span> Plugin e widget</button>
+          <button class="nav-item" data-action="notes"><span class="nav-icon">✎</span> Note</button>
+          <button class="nav-item" data-action="backup"><span class="nav-icon">⇧</span> Backup / Ripristino</button>
+        </div>
+        <div class="sidebar-bottom">
+          <div class="storage-card">
+            <div class="storage-top"><span>ARCHIVIO LOCALE</span><span id="storage-percent">—</span></div>
+            <div class="storage-bar"><span id="storage-bar-fill"></span></div>
+            <div class="storage-note" id="storage-note">I file restano sul dispositivo</div>
+          </div>
+          <div class="version-note">COURTSIDE AUDIO <span>v1.0.0</span></div>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <section id="view-board" class="view active">
+          <div class="page-heading board-heading">
+            <div class="heading-main">
+              <div id="preset-logo-container"></div>
+              <div class="eyebrow"><span class="live-dot"></span> LIVE CONTROL PANEL</div>
+              <h1 id="preset-title">Match Day</h1>
+              <p class="heading-subtitle">Tocca un pad per avviare. Tocca di nuovo per fermare.</p>
+            </div>
+            <div class="preset-switcher">
+              <button id="prev-preset" class="square-btn" title="Preset precedente">‹</button>
+              <select id="preset-select" aria-label="Seleziona preset"></select>
+              <button id="next-preset" class="square-btn" title="Preset successivo">›</button>
+            </div>
+          </div>
+
+          <div class="control-deck">
+            <div class="control-group">
+              <button id="edit-toggle" class="control-btn"><span class="control-icon">✎</span><span>MODIFICA</span></button>
+              <button id="fade-all" class="control-btn fade-control"><span class="control-icon">◒</span><span>FADE OUT</span></button>
+              <button id="mute-toggle" class="control-btn"><span class="control-icon">◖</span><span id="mute-label">MUTE</span></button>
+            </div>
+            <div class="master-control">
+              <div class="master-heading"><span>MASTER VOLUME</span><strong id="master-volume-value">100%</strong></div>
+              <input id="master-volume" class="range range-master" type="range" min="0" max="100" value="100" aria-label="Volume generale">
+            </div>
+            <div class="deck-right">
+              <button id="screen-lock" class="control-btn"><span class="control-icon">▣</span><span>BLOCCA</span></button>
+              <button id="add-audio-main" class="btn btn-primary"><span>＋</span> IMPORTA AUDIO</button>
+            </div>
+          </div>
+
+          <div class="board-toolbar">
+            <div class="board-legend"><span class="legend-swatch playing"></span> IN RIPRODUZIONE <span class="legend-separator"></span><span class="legend-swatch tracked"></span> UTILIZZATO</div>
+            <div class="board-toolbar-right"><span id="active-playbacks">0 audio attivi</span><button id="pad-count-toggle" class="text-btn">Mostra 21 pad</button><button id="clear-tracking" class="text-btn">Azzera utilizzi</button></div>
+          </div>
+          <div id="soundboard-grid" class="soundboard-grid" aria-live="polite"></div>
+          <div class="board-footer"><span>PRESSIONE PROLUNGATA: PAUSA / RIPRENDI</span><span id="board-hint">40 PAD STANDARD · MODALITÀ PRESENTAZIONE</span></div>
+        </section>
+
+        <section id="view-library" class="view">
+          <div class="page-heading">
+            <div><div class="eyebrow">MEDIA MANAGEMENT</div><h1>Libreria audio</h1><p class="heading-subtitle">Importa e prepara i tuoi file audio per le partite.</p></div>
+            <button id="add-audio-library" class="btn btn-primary"><span>＋</span> IMPORTA FILE</button>
+          </div>
+          <div class="library-toolbar">
+            <label class="search-box"><span>⌕</span><input id="track-search" type="search" placeholder="Cerca per nome o tag…"></label>
+            <div class="filter-pills"><button class="filter-pill active" data-track-filter="all">Tutti</button><button class="filter-pill" data-track-filter="used">Associati</button><button class="filter-pill" data-track-filter="unused">Non associati</button></div>
+          </div>
+          <div class="library-summary" id="library-summary">0 tracce · 0 MB</div>
+          <div id="track-list" class="track-list"></div>
+          <div id="library-empty" class="empty-state"><div class="empty-icon">♫</div><h3>La tua libreria è vuota</h3><p>Importa MP3, WAV, M4A, AAC o MP4 audio dal dispositivo.</p><button class="btn btn-primary" data-action="import-audio">IMPORTA I PRIMI FILE</button></div>
+        </section>
+
+        <section id="view-playlists" class="view">
+          <div class="page-heading"><div><div class="eyebrow">SEQUENCE MANAGEMENT</div><h1>Playlist</h1><p class="heading-subtitle">Raggruppa brani, effetti e jingle. Ogni playlist può contenere fino a 500 tracce.</p></div><button id="create-playlist" class="btn btn-primary"><span>＋</span> NUOVA PLAYLIST</button></div>
+          <div id="playlist-list" class="playlist-list"></div>
+          <div id="playlist-empty" class="empty-state"><div class="empty-icon">☷</div><h3>Nessuna playlist creata</h3><p>Crea una sequenza per riscaldamento, intervalli o presentazioni.</p><button class="btn btn-primary" data-action="create-playlist">CREA PLAYLIST</button></div>
+        </section>
+
+        <section id="view-presets" class="view">
+          <div class="page-heading"><div><div class="eyebrow">EVENT PROFILES</div><h1>Preset</h1><p class="heading-subtitle">Configura soundboard differenti per allenamenti, partite ed eventi.</p></div><button id="create-preset" class="btn btn-primary"><span>＋</span> NUOVO PRESET</button></div>
+          <div id="preset-list" class="preset-list"></div>
+        </section>
+      </main>
+
+      <aside id="right-rail" class="right-rail">
+        <div class="rail-heading"><div><div class="section-eyebrow">NOW PLAYING</div><h2>Sessione audio</h2></div><span class="rail-live">LIVE</span></div>
+        <div id="now-playing-list" class="now-playing-list"><div class="rail-empty">Nessun audio in riproduzione</div></div>
+        <div class="rail-divider"></div>
+        <div class="rail-heading queue-heading"><div><div class="section-eyebrow">UP NEXT</div><h2>Coda</h2></div><button id="clear-queue" class="text-btn">Svuota</button></div>
+        <div id="queue-preview" class="queue-preview"><div class="rail-empty">La coda è vuota</div></div>
+        <div class="rail-divider"></div>
+        <div class="rail-widget" id="quick-notes-widget"><div class="rail-widget-heading"><span>NOTE RAPIDE</span><button class="widget-edit" data-action="notes">✎</button></div><textarea id="quick-notes" placeholder="Appunti per la partita…"></textarea></div>
+        <div id="plugin-stack"></div>
+        <div class="rail-bottom"><span class="audio-indicator"><i></i> AUDIO ENGINE READY</span><span id="battery-indicator">BATTERY —</span></div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="lock-screen" class="lock-screen hidden"><div class="lock-card"><div class="lock-symbol">▣</div><div class="eyebrow">PRESENTATION MODE</div><h2>Schermata bloccata</h2><p>I controlli sono protetti da tocchi accidentali.</p><button id="unlock-screen" class="btn btn-primary">SBLOCCA</button></div></div>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <input id="audio-file-picker" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.mp4" multiple hidden>
+  <input id="image-file-picker" type="file" accept="image/*" hidden>
+  <input id="backup-file-picker" type="file" accept="application/json,.json" hidden>
+  <script src="app.js" defer></script>
+</body>
+</html>

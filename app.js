@@ -1,0 +1,1128 @@
+/* CourtSide Soundboard — local-first progressive web app */
+'use strict';
+
+const APP_VERSION = '1.0.0';
+const DB_NAME = 'courtside-soundboard-db';
+const DB_VERSION = 1;
+const STANDARD_BUTTONS = 40;
+const MAX_PLAYLIST_TRACKS = 500;
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const formatTime = (seconds = 0) => {
+  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+};
+const formatBytes = (bytes = 0) => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+const hexToRgba = (hex, alpha = 1) => {
+  const clean = String(hex || '#334b63').replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((x) => x + x).join('') : clean;
+  const num = parseInt(full, 16);
+  return `rgba(${(num >> 16) & 255},${(num >> 8) & 255},${num & 255},${alpha})`;
+};
+
+let db;
+let state;
+let audioContext;
+let masterGain;
+let analyser;
+let analyserData;
+let meterRaf = 0;
+let players = new Map();
+let tempButtons = new Map();
+let suppressPadClick = false;
+let editMode = false;
+let deferredInstallPrompt = null;
+let draggingButtonId = null;
+let activeTrackFilter = 'all';
+let currentView = 'board';
+let audioUrls = new Map();
+
+function defaultButton(slot) {
+  return {
+    id: uid('pad'), slot, label: '', sourceType: '', sourceId: '', borderColor: '#405a73',
+    enabled: true, tracked: true, usedCount: 0, lastUsed: null, repeat: false,
+    shuffle: false, continuous: false, fadeOnStop: true, stopFade: 0.65,
+    preventReclick: true, reclickDelay: 850, custom: false, size: 'normal'
+  };
+}
+function freshState() {
+  const buttons = Array.from({length: STANDARD_BUTTONS}, (_, i) => defaultButton(i + 1));
+  return {
+    version: 1,
+    activePresetId: '',
+    presets: [{
+      id: uid('preset'), name: 'Match Day', titleColor: '#f2f5f8', theme: '#182838',
+      background: 'court', logoData: '', enabled: true, buttons
+    }],
+    tracks: [], playlists: [], queue: [],
+    settings: {
+      masterVolume: 100, muted: false, defaultFade: 1.8, stopFade: 0.65,
+      preventReclick: true, reclickDelay: 850, notes: '',
+      buttonTransparency: 100, pluginTransparency: 100,
+      compactPadView: (window.innerWidth || 1024) <= 520,
+      plugins: {meter: false, browser: false, notes: true, image: false, gain: false},
+      browserUrl: 'https://www.fivb.com/', customImage: '',
+      librarySort: 'title'
+    }
+  };
+}
+
+function openDatabase() {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) return reject(new Error('IndexedDB non disponibile su questo browser.'));
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains('meta')) database.createObjectStore('meta');
+      if (!database.objectStoreNames.contains('audio')) database.createObjectStore('audio');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Impossibile aprire archivio locale.'));
+  });
+}
+function dbRequest(storeName, mode, action) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, mode);
+    const store = tx.objectStore(storeName);
+    let req;
+    try { req = action(store); } catch (error) { reject(error); return; }
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || tx.error);
+  });
+}
+const dbGet = (store, key) => dbRequest(store, 'readonly', (s) => s.get(key));
+const dbPut = (store, value, key) => dbRequest(store, 'readwrite', (s) => s.put(value, key));
+const dbDelete = (store, key) => dbRequest(store, 'readwrite', (s) => s.delete(key));
+
+async function persist() {
+  try { await dbPut('meta', state, 'state'); }
+  catch (error) { toast(`Salvataggio non riuscito: ${error.message}`, 'error'); }
+}
+function activePreset() {
+  return state.presets.find((p) => p.id === state.activePresetId) || state.presets[0];
+}
+function allButtons() { return activePreset()?.buttons || []; }
+function getTrack(id) { return state.tracks.find((track) => track.id === id); }
+function getPlaylist(id) { return state.playlists.find((playlist) => playlist.id === id); }
+function getButton(id) { return activePreset()?.buttons.find((button) => button.id === id) || state.presets.flatMap((preset) => preset.buttons || []).find((button) => button.id === id) || tempButtons.get(id); }
+function trackIsAssigned(trackId) {
+  return state.presets.some((preset) => preset.buttons.some((button) => button.sourceType === 'track' && button.sourceId === trackId || button.sourceType === 'playlist' && getPlaylist(button.sourceId)?.trackIds.includes(trackId)));
+}
+
+function toast(message, type = '') {
+  const region = $('#toast-region');
+  const item = document.createElement('div');
+  item.className = `toast ${type}`;
+  item.textContent = message;
+  region.append(item);
+  setTimeout(() => item.remove(), 3300);
+}
+
+function openModal(title, bodyHtml, options = {}) {
+  const root = $('#modal-root');
+  const modalId = uid('modal');
+  root.innerHTML = `
+    <div class="modal-backdrop" data-dismiss="true">
+      <section class="modal ${options.wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" id="${modalId}">
+        <header class="modal-header"><h2>${escapeHtml(title)}</h2><button class="modal-close" type="button" data-close-modal aria-label="Chiudi">×</button></header>
+        <div class="modal-body">${bodyHtml}</div>
+        ${options.footer === false ? '' : `<footer class="modal-footer">${options.footerHtml || '<button class="btn btn-quiet" type="button" data-close-modal>ANNULLA</button>'}</footer>`}
+      </section>
+    </div>`;
+  root.querySelector('[data-close-modal]')?.focus();
+  root.querySelector('[data-dismiss="true"]')?.addEventListener('click', (event) => {
+    if (event.target === event.currentTarget) closeModal();
+  });
+  root.querySelectorAll('[data-close-modal]').forEach((button) => button.addEventListener('click', closeModal));
+  return root.querySelector(`#${modalId}`);
+}
+function closeModal() { $('#modal-root').innerHTML = ''; }
+
+function escapeUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
+  } catch { return ''; }
+}
+
+function initAudio() {
+  if (audioContext) return audioContext;
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!Context) throw new Error('Web Audio API non supportata da questo browser.');
+  audioContext = new Context();
+  masterGain = audioContext.createGain();
+  analyser = audioContext.createAnalyser();
+  analyser.fftSize = 256;
+  analyserData = new Uint8Array(analyser.frequencyBinCount);
+  masterGain.gain.value = state.settings.muted ? 0 : state.settings.masterVolume / 100;
+  masterGain.connect(analyser);
+  analyser.connect(audioContext.destination);
+  startMeterLoop();
+  return audioContext;
+}
+async function getDecodedTrack(trackId) {
+  const track = getTrack(trackId);
+  if (!track) throw new Error('Traccia non trovata.');
+  if (track._buffer) return track._buffer;
+  const blob = await dbGet('audio', track.audioKey);
+  if (!blob) throw new Error(`File audio mancante: ${track.title}`);
+  const ctx = initAudio();
+  const bytes = await blob.arrayBuffer();
+  const buffer = await ctx.decodeAudioData(bytes.slice(0));
+  track.duration = buffer.duration;
+  Object.defineProperty(track, '_buffer', {value: buffer, configurable: true, writable: true, enumerable: false});
+  return buffer;
+}
+async function resumeAudioContext() {
+  const ctx = initAudio();
+  if (ctx.state === 'suspended') await ctx.resume();
+  return ctx;
+}
+
+function requestWakeLock() {
+  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+  navigator.wakeLock.request('screen').then((lock) => { window._csWakeLock = lock; }).catch(() => {});
+}
+function releaseWakeLockIfIdle() {
+  if (players.size) return;
+  window._csWakeLock?.release?.().catch?.(() => {});
+  window._csWakeLock = null;
+}
+
+function startMeterLoop() {
+  if (!analyser || meterRaf) return;
+  const draw = () => {
+    if (!analyser || !analyserData) { meterRaf = 0; return; }
+    analyser.getByteFrequencyData(analyserData);
+    const average = analyserData.reduce((sum, value) => sum + value, 0) / analyserData.length;
+    const level = Math.min(100, Math.round(average / 1.8));
+    const fill = $('#output-meter-fill');
+    const number = $('#output-meter-value');
+    if (fill) fill.style.width = `${level}%`;
+    if (number) number.textContent = `${level}%`;
+    meterRaf = requestAnimationFrame(draw);
+  };
+  meterRaf = requestAnimationFrame(draw);
+}
+
+function updateMasterGain() {
+  const value = state.settings.muted ? 0 : state.settings.masterVolume / 100;
+  if (audioContext && masterGain) masterGain.gain.setTargetAtTime(value, audioContext.currentTime, .025);
+  $('#master-volume').value = state.settings.masterVolume;
+  $('#master-volume-value').textContent = `${state.settings.masterVolume}%`;
+  $('#mute-label').textContent = state.settings.muted ? 'UNMUTE' : 'MUTE';
+  $('#mute-toggle').classList.toggle('fade-control', state.settings.muted);
+}
+
+async function startButton(buttonId) {
+  const button = getButton(buttonId);
+  if (!button || !button.enabled) return;
+  const existing = players.get(buttonId);
+  if (existing) {
+    if (existing.paused) { await resumeChannel(existing); }
+    else await stopChannel(existing, button.fadeOnStop ? button.stopFade : 0);
+    return;
+  }
+  if (!button.sourceType || !button.sourceId) {
+    if (editMode) openButtonEditor(buttonId);
+    else toast('Questo pad non è ancora programmato. Attiva MODIFICA per configurarlo.');
+    return;
+  }
+  if (state.settings.preventReclick && button.preventReclick && button._lastTap && Date.now() - button._lastTap < (button.reclickDelay ?? state.settings.reclickDelay)) return;
+  button._lastTap = Date.now();
+  try {
+    await resumeAudioContext();
+    const channel = {
+      id: uid('player'), buttonId, buttonLabel: button.label || `PAD ${button.slot}`,
+      trackIds: [], index: 0, playlist: null, source: null, gainNode: null,
+      currentTrackId: '', offset: 0, startedAt: 0, paused: false, ignoreEnd: false,
+      generation: 0, isNatural: false
+    };
+    if (button.sourceType === 'track') channel.trackIds = [button.sourceId];
+    else {
+      const playlist = getPlaylist(button.sourceId);
+      if (!playlist || !playlist.trackIds.length) throw new Error('La playlist selezionata è vuota.');
+      channel.playlist = playlist;
+      channel.trackIds = [...playlist.trackIds];
+      if (button.shuffle || playlist.shuffle) shuffleArray(channel.trackIds);
+    }
+    players.set(buttonId, channel);
+    if (button.tracked) {
+      button.usedCount = (button.usedCount || 0) + 1;
+      button.lastUsed = new Date().toISOString();
+      await persist();
+    }
+    requestWakeLock();
+    renderAll();
+    await playChannelTrack(channel, channel.trackIds[0], 0, false);
+  } catch (error) {
+    players.delete(buttonId);
+    renderAll();
+    toast(`Riproduzione non riuscita: ${error.message}`, 'error');
+  }
+}
+function shuffleArray(array) {
+  for (let i = array.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [array[i], array[j]] = [array[j], array[i]];
+  }
+  return array;
+}
+async function playChannelTrack(channel, trackId, offset = 0, isResume = false) {
+  const track = getTrack(trackId);
+  if (!track) throw new Error('Traccia non disponibile nella libreria.');
+  const ctx = await resumeAudioContext();
+  const buffer = await getDecodedTrack(trackId);
+  const start = Math.max(0, Math.min(Number(track.trimStart) || 0, buffer.duration));
+  const endCandidate = track.trimEnd == null ? buffer.duration : Number(track.trimEnd);
+  const end = Math.max(start + .03, Math.min(Number.isFinite(endCandidate) ? endCandidate : buffer.duration, buffer.duration));
+  const actualOffset = Math.max(start, Math.min(start + offset, end - .02));
+  const duration = Math.max(.02, end - actualOffset);
+  const source = ctx.createBufferSource();
+  const gainNode = ctx.createGain();
+  const generation = ++channel.generation;
+  source.buffer = buffer;
+  source.connect(gainNode);
+  gainNode.connect(masterGain);
+  const button = getButton(channel.buttonId);
+  const gain = Math.max(0, Math.min(2, Number(track.gain ?? 1)));
+  const fadeIn = isResume ? 0 : Math.max(0, Number(track.fadeIn) || 0);
+  const fadeOut = Math.max(0, Number(track.fadeOut) || 0);
+  const now = ctx.currentTime;
+  gainNode.gain.cancelScheduledValues(now);
+  gainNode.gain.setValueAtTime(fadeIn > 0 ? 0 : gain, now);
+  if (fadeIn > 0) gainNode.gain.linearRampToValueAtTime(gain, now + Math.min(fadeIn, duration / 2));
+  if (fadeOut > 0 && duration > fadeOut + .03) {
+    gainNode.gain.setValueAtTime(gain, now + duration - fadeOut);
+    gainNode.gain.linearRampToValueAtTime(0, now + duration);
+  }
+  channel.source = source;
+  channel.gainNode = gainNode;
+  channel.currentTrackId = trackId;
+  channel.offset = actualOffset;
+  channel.startedAt = now;
+  channel.paused = false;
+  channel.ignoreEnd = false;
+  channel.isNatural = false;
+  source.onended = () => {
+    if (channel.generation !== generation || channel.ignoreEnd) return;
+    if (players.get(channel.buttonId) !== channel) return;
+    channel.source = null;
+    channel.gainNode = null;
+    advanceChannel(channel).catch((error) => {
+      toast(error.message, 'error');
+      finishChannel(channel);
+    });
+  };
+  source.start(0, actualOffset, duration);
+  renderAll();
+}
+async function advanceChannel(channel) {
+  const button = getButton(channel.buttonId);
+  if (!button) return finishChannel(channel);
+  const playlist = channel.playlist;
+  if (channel.trackIds.length === 1 && button.repeat) {
+    return playChannelTrack(channel, channel.trackIds[0], 0, false);
+  }
+  if (channel.index < channel.trackIds.length - 1) {
+    channel.index += 1;
+    return playChannelTrack(channel, channel.trackIds[channel.index], 0, false);
+  }
+  if (playlist && (playlist.continuous || button.continuous || playlist.repeat || button.repeat)) {
+    channel.index = 0;
+    if (playlist.shuffle || button.shuffle) shuffleArray(channel.trackIds);
+    return playChannelTrack(channel, channel.trackIds[0], 0, false);
+  }
+  finishChannel(channel);
+}
+function finishChannel(channel) {
+  players.delete(channel.buttonId);
+  if (tempButtons.has(channel.buttonId)) tempButtons.delete(channel.buttonId);
+  renderAll();
+  releaseWakeLockIfIdle();
+  maybeStartQueuedButton();
+}
+async function stopChannel(channel, fadeSeconds = 0) {
+  if (!channel || !players.has(channel.buttonId)) return;
+  if (!channel.source || !channel.gainNode) return finishChannel(channel);
+  const ctx = audioContext;
+  const source = channel.source;
+  const gainNode = channel.gainNode;
+  channel.ignoreEnd = true;
+  channel.generation += 1;
+  const now = ctx.currentTime;
+  const fade = Math.max(0, Number(fadeSeconds) || 0);
+  try {
+    if (fade > .02) {
+      const currentGain = gainNode.gain.value;
+      gainNode.gain.cancelScheduledValues(now);
+      gainNode.gain.setValueAtTime(currentGain, now);
+      gainNode.gain.linearRampToValueAtTime(0, now + fade);
+      source.stop(now + fade + .025);
+      setTimeout(() => finishChannel(channel), (fade + .08) * 1000);
+    } else {
+      source.stop(now);
+      finishChannel(channel);
+    }
+  } catch { finishChannel(channel); }
+}
+async function pauseChannel(channel) {
+  if (!channel?.source || channel.paused) return;
+  const ctx = audioContext;
+  const elapsed = Math.max(0, ctx.currentTime - channel.startedAt);
+  channel.offset += elapsed;
+  channel.ignoreEnd = true;
+  channel.generation += 1;
+  channel.paused = true;
+  try { channel.source.stop(); } catch {}
+  channel.source = null;
+  channel.gainNode = null;
+  renderAll();
+}
+async function resumeChannel(channel) {
+  if (!channel?.paused) return;
+  const trackId = channel.currentTrackId;
+  const offset = channel.offset;
+  await playChannelTrack(channel, trackId, offset - (Number(getTrack(trackId)?.trimStart) || 0), true);
+}
+function fadeAll() {
+  const fade = Math.max(.1, Number(state.settings.defaultFade) || 1.8);
+  [...players.values()].forEach((channel) => stopChannel(channel, fade));
+  toast(`Dissolvenza in uscita · ${fade.toFixed(1)} s`);
+}
+function addToQueue(buttonId) {
+  const button = getButton(buttonId);
+  if (!button?.sourceId || !button.sourceType) return toast('Programma prima il pad.', 'error');
+  state.queue.push({id: uid('queue'), buttonId, label: button.label || `PAD ${button.slot}`});
+  persist(); renderAll(); toast('Aggiunto alla coda.');
+  if (!players.size) maybeStartQueuedButton();
+}
+function maybeStartQueuedButton() {
+  if (players.size || !state.queue.length) return;
+  const item = state.queue.shift();
+  persist(); renderAll();
+  const queuedButton = item ? getButton(item.buttonId) : null;
+  if (queuedButton?.enabled && queuedButton.sourceType && queuedButton.sourceId) startButton(item.buttonId);
+  else maybeStartQueuedButton();
+}
+
+function renderPresetSelect() {
+  const select = $('#preset-select');
+  if (!select) return;
+  select.innerHTML = state.presets.filter((p) => p.enabled).map((p) => `<option value="${p.id}" ${p.id === state.activePresetId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('');
+  if (!select.value && state.presets.length) select.value = state.activePresetId;
+}
+function renderBoard() {
+  const preset = activePreset();
+  if (!preset) return;
+  $('#preset-title').textContent = preset.name;
+  $('#preset-title').style.color = preset.titleColor || '#f2f5f8';
+  $('#preset-logo-container').innerHTML = preset.logoData ? `<img class="preset-logo-view" src="${escapeHtml(preset.logoData)}" alt="Logo ${escapeHtml(preset.name)}">` : '';
+  $('.control-deck').style.background = `linear-gradient(110deg,${hexToRgba(preset.theme || '#182838', .84)},#192636)`;
+  $('.control-deck').style.borderColor = hexToRgba(preset.theme || '#405a73', .95);
+  const grid = $('#soundboard-grid');
+  const buttons = preset.buttons || [];
+  const visibleButtons = state.settings.compactPadView ? buttons.filter((button) => button.custom || (button.slot || 0) <= 21) : buttons;
+  $('#button-count').textContent = buttons.length;
+  $('#pad-count-toggle').textContent = state.settings.compactPadView ? 'Mostra 40 pad' : 'Mostra 21 pad';
+  $('#pad-count-toggle').classList.toggle('hidden', buttons.length <= 21);
+  grid.innerHTML = visibleButtons.map((button, index) => {
+    const channel = players.get(button.id);
+    const track = button.sourceType === 'track' ? getTrack(button.sourceId) : null;
+    const playlist = button.sourceType === 'playlist' ? getPlaylist(button.sourceId) : null;
+    const title = button.label || (button.sourceType ? (track?.title || playlist?.name || 'Pad non configurato') : `PAD ${String(button.slot || index + 1).padStart(2, '0')}`);
+    const sourceLabel = track?.title || (playlist ? `${playlist.trackIds.length} TRACCE` : (button.custom ? 'PAD PERSONALIZZATO' : 'CONFIGURA AUDIO'));
+    const isEmpty = !button.sourceType || !button.sourceId;
+    const playing = Boolean(channel && !channel.paused);
+    const border = button.borderColor || '#405a73';
+    const alpha = (state.settings.buttonTransparency ?? 100) / 100;
+    const classes = ['sound-pad', isEmpty ? 'empty' : '', playing ? 'playing' : '', button.usedCount ? 'tracked' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : ''].filter(Boolean).join(' ');
+    return `<div class="${classes}" role="button" tabindex="0" data-pad-id="${button.id}" draggable="${editMode}" style="--pad-border:${hexToRgba(border,alpha)};--pad-bg:${hexToRgba(border,.23)}" aria-label="${escapeHtml(title)}">
+      <div class="pad-top"><span class="pad-index">${String(button.slot || index + 1).padStart(2, '0')}</span>${button.tracked && button.usedCount ? `<span class="pad-uses">${button.usedCount}× USED</span>` : ''}${playing ? '<span class="pad-state">PLAYING</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : '')}</div>
+      ${editMode ? `<button type="button" class="pad-menu" data-pad-menu="${button.id}" aria-label="Modifica pad">⋮</button>` : ''}
+      <div><div class="pad-name">${escapeHtml(title)}</div><div class="pad-source">${escapeHtml(sourceLabel)}</div></div>
+      <div class="pad-bottom"><span class="pad-type">${isEmpty ? (button.custom ? 'CUSTOM SLOT' : 'EMPTY SLOT') : (button.sourceType === 'playlist' ? 'PLAYLIST' : 'AUDIO TRACK')}</span><span class="pad-play">${playing ? 'Ⅱ' : (channel?.paused ? '▶' : (isEmpty ? '+' : '▶'))}</span></div>
+    </div>`;
+  }).join('') + (editMode ? `<button class="sound-pad empty" type="button" data-add-custom-pad><div class="pad-top"><span class="pad-index">＋</span></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi pulsante personalizzato</div></div><div class="pad-bottom"><span class="pad-type">CUSTOM</span><span class="pad-play">＋</span></div></button>` : '');
+  $('#edit-toggle').classList.toggle('fade-control', editMode);
+  $('#edit-toggle').innerHTML = `<span class="control-icon">${editMode ? '✓' : '✎'}</span><span>${editMode ? 'FINE MODIFICA' : 'MODIFICA'}</span>`;
+  $('#board-hint').textContent = `${visibleButtons.filter((button) => !button.custom).length} / ${buttons.filter((button) => !button.custom).length} PAD STANDARD · ${editMode ? 'MODIFICA' : 'PRESENTAZIONE'}`;
+  renderPresetSelect();
+}
+function renderLibrary() {
+  $('#track-count').textContent = state.tracks.length;
+  const search = ($('#track-search')?.value || '').trim().toLowerCase();
+  const assignedCount = state.tracks.filter((track) => trackIsAssigned(track.id)).length;
+  const totalBytes = state.tracks.reduce((sum, track) => sum + (track.size || 0), 0);
+  $('#library-summary').textContent = `${state.tracks.length} tracce · ${formatBytes(totalBytes)} · ${assignedCount} associate`;
+  const rows = state.tracks.filter((track) => {
+    const matches = !search || `${track.title} ${(track.tags || []).join(' ')}`.toLowerCase().includes(search);
+    const assigned = trackIsAssigned(track.id);
+    return matches && (activeTrackFilter === 'all' || (activeTrackFilter === 'used' ? assigned : !assigned));
+  });
+  $('#track-list').innerHTML = rows.map((track) => `
+    <div class="track-row">
+      <div class="track-icon">♫</div>
+      <div class="track-main"><div class="track-title">${escapeHtml(track.title)}</div><div class="track-meta">${formatTime(track.duration || 0)} · ${formatBytes(track.size || 0)} · ${(track.tags || []).map(escapeHtml).join(', ') || 'Nessun tag'}${trackIsAssigned(track.id) ? ' · <span class="tag">ASSOCIATA</span>' : ''}</div></div>
+      <div class="track-actions"><button class="small-btn" data-track-preview="${track.id}">▶ ASCOLTA</button><button class="small-btn" data-track-edit="${track.id}">MODIFICA</button><button class="small-btn danger" data-track-delete="${track.id}">ELIMINA</button></div>
+    </div>`).join('');
+  $('#library-empty').classList.toggle('visible', rows.length === 0 && state.tracks.length === 0);
+}
+function renderPlaylists() {
+  $('#playlist-count').textContent = state.playlists.length;
+  $('#playlist-empty').classList.toggle('visible', state.playlists.length === 0);
+  $('#playlist-list').innerHTML = state.playlists.map((playlist) => `
+    <article class="playlist-card"><div class="card-kicker">AUDIO SEQUENCE</div><h3>${escapeHtml(playlist.name)}</h3><p>${playlist.trackIds.length} / ${MAX_PLAYLIST_TRACKS} tracce · ${playlist.shuffle ? 'Casuale' : 'Sequenza'} · ${playlist.continuous ? 'Ripetizione continua' : (playlist.repeat ? 'Ripeti playlist' : 'Una volta')}</p>
+      <div class="playlist-card-actions"><button class="small-btn" data-playlist-play="${playlist.id}">▶ RIPRODUCI</button><button class="small-btn" data-playlist-edit="${playlist.id}">MODIFICA</button><button class="small-btn danger" data-playlist-delete="${playlist.id}">ELIMINA</button></div></article>`).join('');
+}
+function renderPresets() {
+  $('#preset-count').textContent = state.presets.length;
+  $('#preset-list').innerHTML = state.presets.map((preset) => `
+    <article class="preset-card ${preset.id === state.activePresetId ? 'active-preset' : ''}"><div class="card-kicker"><span class="preset-color" style="background:${preset.titleColor}"></span>${preset.id === state.activePresetId ? 'ATTIVO' : (preset.enabled ? 'DISPONIBILE' : 'DISABILITATO')}</div><h3>${escapeHtml(preset.name)}</h3><p>${preset.buttons.length} pad · ${preset.buttons.filter((button) => button.sourceId).length} programmati</p>
+      <div class="preset-card-actions"><button class="small-btn" data-preset-use="${preset.id}" ${preset.enabled ? '' : 'disabled'}>APRI</button><button class="small-btn" data-preset-edit="${preset.id}">MODIFICA</button><button class="small-btn" data-preset-clone="${preset.id}">CLONA</button></div></article>`).join('');
+  renderPresetSelect();
+}
+function renderNowPlaying() {
+  const list = [...players.values()];
+  $('#active-playbacks').textContent = `${list.length} audio attiv${list.length === 1 ? 'o' : 'i'}`;
+  $('#now-playing-list').innerHTML = list.length ? list.map((channel) => {
+    const track = getTrack(channel.currentTrackId);
+    return `<div class="now-item"><div class="now-art">♫</div><div class="now-copy"><div class="now-name">${escapeHtml(track?.title || channel.buttonLabel)}</div><div class="now-meta">${escapeHtml(channel.buttonLabel)} · ${channel.paused ? 'IN PAUSA' : 'IN RIPRODUZIONE'}</div></div><div class="now-actions"><button class="mini-action" data-player-pause="${channel.buttonId}" title="Pausa / Riprendi">${channel.paused ? '▶' : 'Ⅱ'}</button><button class="mini-action" data-player-stop="${channel.buttonId}" title="Stop">■</button></div></div>`;
+  }).join('') : '<div class="rail-empty">Nessun audio in riproduzione</div>';
+  $('#queue-count').textContent = state.queue.length;
+  $('#queue-preview').innerHTML = state.queue.length ? state.queue.slice(0, 7).map((item, index) => `<div class="queue-row"><span class="queue-number">${index + 1}</span><span class="queue-name">${escapeHtml(item.label)}</span><button class="widget-edit" data-queue-remove="${item.id}" title="Rimuovi">×</button></div>`).join('') : '<div class="rail-empty">La coda è vuota</div>';
+}
+function renderPlugins() {
+  let stack = $('#plugin-stack');
+  if (!stack) {
+    stack = document.createElement('div'); stack.id = 'plugin-stack';
+    $('.right-rail')?.insertBefore(stack, $('.rail-bottom'));
+  }
+  const plugins = state.settings.plugins || {};
+  $('#quick-notes-widget')?.classList.toggle('hidden', !plugins.notes);
+  const cards = [];
+  if (plugins.meter) cards.push(`<div class="rail-widget"><div class="rail-widget-heading"><span>OUTPUT METER</span><strong id="output-meter-value">0%</strong></div><div class="mini-progress"><span id="output-meter-fill"></span></div></div>`);
+  if (plugins.gain) cards.push(`<div class="rail-widget"><div class="rail-widget-heading"><span>LIVE GAIN</span><strong id="live-gain-label">${state.settings.masterVolume}%</strong></div><input id="live-gain" class="range" type="range" min="0" max="100" value="${state.settings.masterVolume}"></div>`);
+  if (plugins.browser) cards.push(`<div class="rail-widget"><div class="rail-widget-heading"><span>WEB VIEW</span><button class="widget-edit" data-action="browser-url">↗</button></div><iframe title="Web view personalizzata" src="${escapeHtml(escapeUrl(state.settings.browserUrl) || 'about:blank')}" sandbox="allow-forms allow-scripts allow-same-origin" style="width:100%;height:130px;border:0;border-radius:6px;background:#fff"></iframe></div>`);
+  if (plugins.image && state.settings.customImage) cards.push(`<div class="rail-widget"><div class="rail-widget-heading"><span>IMMAGINE PERSONALIZZATA</span></div><img src="${escapeHtml(state.settings.customImage)}" alt="Immagine personalizzata" style="width:100%;max-height:150px;object-fit:contain;border-radius:6px"></div>`);
+  stack.innerHTML = cards.join('');
+  stack.style.opacity = String((state.settings.pluginTransparency ?? 100) / 100);
+  $('#live-gain')?.addEventListener('input', (event) => { state.settings.masterVolume = Number(event.target.value); $('#live-gain-label').textContent = `${event.target.value}%`; updateMasterGain(); persist(); });
+  if (plugins.meter) startMeterLoop();
+}
+function renderStatus() {
+  const online = navigator.onLine;
+  $('#connection-label').textContent = online ? 'ONLINE · LOCAL READY' : 'OFFLINE READY';
+  $('.status-dot').style.background = online ? 'var(--green)' : '#e8a05f';
+  $('#storage-percent').textContent = 'LOCALE';
+  if (navigator.storage?.estimate) navigator.storage.estimate().then((estimate) => {
+    const used = estimate.usage || 0, quota = estimate.quota || 0;
+    const pct = quota ? Math.min(100, Math.round(used / quota * 100)) : 0;
+    $('#storage-percent').textContent = quota ? `${pct}%` : 'LOCALE';
+    $('#storage-bar-fill').style.width = `${pct}%`;
+    $('#storage-note').textContent = quota ? `${formatBytes(used)} di ${formatBytes(quota)} utilizzati` : 'I file restano sul dispositivo';
+  }).catch(() => {});
+  $('#battery-indicator').textContent = 'BATTERY —';
+  if (navigator.getBattery) navigator.getBattery().then((battery) => {
+    const update = () => { $('#battery-indicator').textContent = `BATTERY ${Math.round(battery.level * 100)}%${battery.charging ? ' ⚡' : ''}`; };
+    update(); battery.addEventListener('levelchange', update); battery.addEventListener('chargingchange', update);
+  }).catch(() => {});
+}
+function renderAll() {
+  renderBoard(); renderLibrary(); renderPlaylists(); renderPresets(); renderNowPlaying(); renderPlugins(); renderStatus(); updateMasterGain();
+}
+
+function importFiles(files) {
+  const accepted = [...files].filter((file) => file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|mp4)$/i.test(file.name));
+  if (!accepted.length) return toast('Nessun file audio supportato selezionato.', 'error');
+  const pending = accepted.slice(0, 500);
+  let imported = 0;
+  (async () => {
+    for (const file of pending) {
+      try {
+        const audioKey = uid('audio');
+        await dbPut('audio', file, audioKey);
+        let duration = 0;
+        try {
+          const bytes = await file.arrayBuffer();
+          const ctx = initAudio();
+          const decoded = await ctx.decodeAudioData(bytes.slice(0));
+          duration = decoded.duration;
+        } catch {
+          duration = await readDurationFallback(file);
+        }
+        state.tracks.push({
+          id: uid('track'), audioKey, title: file.name.replace(/\.[^.]+$/, ''),
+          originalName: file.name, size: file.size, type: file.type || 'audio/*',
+          duration, trimStart: 0, trimEnd: duration || null, fadeIn: 0, fadeOut: 0,
+          gain: 1, tags: []
+        });
+        imported++;
+        if (imported % 5 === 0) toast(`${imported} file importati…`);
+      } catch (error) { toast(`Errore su ${file.name}: ${error.message}`, 'error'); }
+    }
+    await persist(); renderAll(); toast(`${imported} file audio importati.`, 'success');
+  })();
+}
+function readDurationFallback(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => { const duration = Number.isFinite(audio.duration) ? audio.duration : 0; URL.revokeObjectURL(url); resolve(duration); };
+    audio.onerror = () => { URL.revokeObjectURL(url); resolve(0); };
+    audio.src = url;
+  });
+}
+async function previewTrack(trackId) {
+  try {
+    await resumeAudioContext();
+    const button = {id: uid('preview'), label: 'Anteprima', fadeOnStop: false};
+    const channel = {id: button.id, buttonId: button.id, buttonLabel: button.label, trackIds: [trackId], index: 0, playlist: null, source: null, gainNode: null, currentTrackId: '', offset: 0, startedAt: 0, paused: false, ignoreEnd: false, generation: 0};
+    players.set(button.id, channel);
+    renderAll();
+    await playChannelTrack(channel, trackId, 0, false);
+  } catch (error) { toast(error.message, 'error'); }
+}
+
+function openTrackEditor(trackId) {
+  const track = getTrack(trackId);
+  if (!track) return;
+  const end = track.trimEnd == null ? track.duration : track.trimEnd;
+  const modal = openModal('Modifica traccia audio', `
+    <div class="track-editor-meta">${escapeHtml(track.originalName)} · ${formatBytes(track.size)} · ${formatTime(track.duration)}</div>
+    <div class="field"><label>NOME VISUALIZZATO</label><input id="edit-track-title" maxlength="90" value="${escapeHtml(track.title)}"></div>
+    <div class="field"><label>TAG (separati da virgola)</label><input id="edit-track-tags" value="${escapeHtml((track.tags || []).join(', '))}" placeholder="ingresso, riscaldamento, ace"></div>
+    <div class="modal-subhead">TAGLIO AUDIO</div>
+    <div class="form-grid">
+      <div class="field"><label>INIZIO (secondi)</label><input id="edit-track-start" type="number" min="0" max="${track.duration}" step="0.01" value="${Number(track.trimStart || 0).toFixed(2)}"></div>
+      <div class="field"><label>FINE (secondi)</label><input id="edit-track-end" type="number" min="0.01" max="${track.duration}" step="0.01" value="${Number(end || track.duration).toFixed(2)}"></div>
+    </div>
+    <div class="modal-subhead">DISSOLVENZE E GUADAGNO</div>
+    <div class="form-grid">
+      <div class="field"><label>FADE IN (secondi)</label><input id="edit-track-fade-in" type="number" min="0" max="30" step="0.1" value="${Number(track.fadeIn || 0)}"></div>
+      <div class="field"><label>FADE OUT (secondi)</label><input id="edit-track-fade-out" type="number" min="0" max="30" step="0.1" value="${Number(track.fadeOut || 0)}"></div>
+      <div class="field full"><label>GUADAGNO TRACCIA · 0–200%</label><div class="range-line"><input id="edit-track-gain" type="range" min="0" max="200" value="${Math.round((track.gain ?? 1) * 100)}"><output id="edit-track-gain-label">${Math.round((track.gain ?? 1) * 100)}%</output></div></div>
+    </div>
+    <p class="hint">I punti di taglio e le dissolvenze sono applicati in riproduzione, senza modificare il file originale. Il guadagno può superare il 100%: usa valori alti con attenzione per evitare distorsione.</p>
+  `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-track-edit">SALVA MODIFICHE</button>'});
+  const gain = $('#edit-track-gain', modal);
+  gain.addEventListener('input', () => $('#edit-track-gain-label', modal).textContent = `${gain.value}%`);
+  $('#save-track-edit', modal).addEventListener('click', async () => {
+    const start = Number($('#edit-track-start', modal).value);
+    const finish = Number($('#edit-track-end', modal).value);
+    if (!Number.isFinite(start) || !Number.isFinite(finish) || start < 0 || finish <= start || (track.duration && finish > track.duration + .1)) return toast('Controlla i valori di inizio e fine.', 'error');
+    track.title = $('#edit-track-title', modal).value.trim() || track.title;
+    track.tags = $('#edit-track-tags', modal).value.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 30);
+    track.trimStart = start; track.trimEnd = finish;
+    track.fadeIn = Math.max(0, Number($('#edit-track-fade-in', modal).value) || 0);
+    track.fadeOut = Math.max(0, Number($('#edit-track-fade-out', modal).value) || 0);
+    track.gain = Math.max(0, Math.min(2, Number(gain.value) / 100));
+    delete track._buffer;
+    await persist(); closeModal(); renderAll(); toast('Traccia aggiornata.', 'success');
+  });
+}
+async function deleteTrack(trackId) {
+  const track = getTrack(trackId); if (!track) return;
+  const isUsed = trackIsAssigned(trackId);
+  const confirmed = await confirmDialog('Eliminare questa traccia?', isUsed ? 'La traccia verrà rimossa anche dalle playlist e dai pad che la utilizzano.' : 'Il file audio verrà rimosso dall’archivio locale.');
+  if (!confirmed) return;
+  for (const preset of state.presets) for (const button of preset.buttons) if (button.sourceType === 'track' && button.sourceId === trackId) { button.sourceType = ''; button.sourceId = ''; }
+  state.playlists.forEach((playlist) => playlist.trackIds = playlist.trackIds.filter((id) => id !== trackId));
+  state.tracks = state.tracks.filter((item) => item.id !== trackId);
+  await dbDelete('audio', track.audioKey); await persist(); renderAll(); toast('Traccia eliminata.');
+}
+function confirmDialog(title, message) {
+  return new Promise((resolve) => {
+    const modal = openModal(title, `<p style="font-size:11px;line-height:1.65;color:#a6b6c5;margin:0">${escapeHtml(message)}</p>`, {footerHtml: '<button class="btn btn-quiet" id="confirm-no">ANNULLA</button><button class="btn btn-primary" id="confirm-yes">CONFERMA</button>'});
+    $('#confirm-no', modal).addEventListener('click', () => { closeModal(); resolve(false); });
+    $('#confirm-yes', modal).addEventListener('click', () => { closeModal(); resolve(true); });
+  });
+}
+
+function openButtonEditor(buttonId) {
+  const button = getButton(buttonId);
+  if (!button) return;
+  const currentSource = button.sourceId || '';
+  const modal = openModal(button.custom ? 'Configura pad personalizzato' : `Configura pad ${String(button.slot).padStart(2, '0')}`, `
+    <div class="field"><label>NOME DEL PULSANTE</label><input id="edit-pad-label" maxlength="55" value="${escapeHtml(button.label)}" placeholder="es. Ingresso squadra"></div>
+    <div class="form-grid">
+      <div class="field"><label>TIPO DI CONTENUTO</label><select id="edit-pad-type"><option value="">Nessuno</option><option value="track" ${button.sourceType === 'track' ? 'selected' : ''}>Traccia audio</option><option value="playlist" ${button.sourceType === 'playlist' ? 'selected' : ''}>Playlist</option></select></div>
+      <div class="field"><label>COLORE BORDO</label><input id="edit-pad-color" type="color" value="${escapeHtml(button.borderColor || '#405a73')}"></div>
+      <div class="field full" id="pad-track-field"><label>TRACCIA AUDIO</label><select id="edit-pad-track"><option value="">Seleziona una traccia…</option>${state.tracks.map((track) => `<option value="${track.id}" ${button.sourceType === 'track' && currentSource === track.id ? 'selected' : ''}>${escapeHtml(track.title)}</option>`).join('')}</select></div>
+      <div class="field full" id="pad-playlist-field"><label>PLAYLIST</label><select id="edit-pad-playlist"><option value="">Seleziona una playlist…</option>${state.playlists.map((playlist) => `<option value="${playlist.id}" ${button.sourceType === 'playlist' && currentSource === playlist.id ? 'selected' : ''}>${escapeHtml(playlist.name)} (${playlist.trackIds.length} tracce)</option>`).join('')}</select></div>
+      <div class="field"><label>DIMENSIONE</label><select id="edit-pad-size"><option value="normal" ${button.size === 'normal' ? 'selected' : ''}>Standard</option><option value="wide" ${button.size === 'wide' ? 'selected' : ''}>Largo (2 colonne)</option><option value="large" ${button.size === 'large' ? 'selected' : ''}>Grande (2 × 2)</option></select></div>
+      <div class="field"><label>FADE ON-STOP (secondi)</label><input id="edit-pad-stop-fade" type="number" min="0" max="15" step="0.1" value="${Number(button.stopFade ?? state.settings.stopFade)}"></div>
+    </div>
+    <div class="modal-subhead">COMPORTAMENTO</div>
+    <div class="check-grid">
+      <label class="check-line"><input type="checkbox" id="edit-pad-enabled" ${button.enabled ? 'checked' : ''}> Pulsante attivo</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-tracked" ${button.tracked ? 'checked' : ''}> Traccia utilizzo</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-repeat" ${button.repeat ? 'checked' : ''}> Ripeti / loop</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-shuffle" ${button.shuffle ? 'checked' : ''}> Riproduzione casuale</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-continuous" ${button.continuous ? 'checked' : ''}> Continua playlist</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-fade-stop" ${button.fadeOnStop ? 'checked' : ''}> Dissolvenza allo stop</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-prevent" ${button.preventReclick ? 'checked' : ''}> Proteggi da tocchi doppi</label>
+    </div>
+    <div class="field" style="margin-top:12px"><label>INTERVALLO ANTI-DOPPIO TOCCO (ms)</label><input id="edit-pad-delay" type="number" min="0" max="5000" step="50" value="${button.reclickDelay || 850}"></div>
+    <p class="hint">Premi il pad per avviare o fermare. Tieni premuto per mettere in pausa/riprendere. In modalità Modifica puoi trascinare i pad per riordinarli.</p>
+  `, {footerHtml: `${button.sourceType && button.sourceId ? '<button class="btn btn-quiet modal-actions-left" id="queue-this-pad">AGGIUNGI ALLA CODA</button>' : ''}${button.custom ? '<button class="btn btn-quiet" id="delete-custom-pad">ELIMINA PAD</button>' : ''}<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-pad-edit">SALVA PAD</button>`});
+  const typeSelect = $('#edit-pad-type', modal);
+  const updateSourceFields = () => {
+    $('#pad-track-field', modal).classList.toggle('hidden', typeSelect.value !== 'track');
+    $('#pad-playlist-field', modal).classList.toggle('hidden', typeSelect.value !== 'playlist');
+  };
+  typeSelect.addEventListener('change', updateSourceFields); updateSourceFields();
+  $('#queue-this-pad', modal)?.addEventListener('click', () => { addToQueue(button.id); closeModal(); });
+  $('#save-pad-edit', modal).addEventListener('click', async () => {
+    const type = typeSelect.value;
+    const sourceId = type === 'track' ? $('#edit-pad-track', modal).value : type === 'playlist' ? $('#edit-pad-playlist', modal).value : '';
+    if (type && !sourceId) return toast('Seleziona una traccia o una playlist.', 'error');
+    button.label = $('#edit-pad-label', modal).value.trim();
+    button.sourceType = type; button.sourceId = sourceId;
+    button.borderColor = $('#edit-pad-color', modal).value;
+    button.size = $('#edit-pad-size', modal).value;
+    button.stopFade = Math.max(0, Number($('#edit-pad-stop-fade', modal).value) || 0);
+    button.enabled = $('#edit-pad-enabled', modal).checked;
+    button.tracked = $('#edit-pad-tracked', modal).checked;
+    button.repeat = $('#edit-pad-repeat', modal).checked;
+    button.shuffle = $('#edit-pad-shuffle', modal).checked;
+    button.continuous = $('#edit-pad-continuous', modal).checked;
+    button.fadeOnStop = $('#edit-pad-fade-stop', modal).checked;
+    button.preventReclick = $('#edit-pad-prevent', modal).checked;
+    button.reclickDelay = Math.max(0, Math.min(5000, Number($('#edit-pad-delay', modal).value) || 0));
+    if (!button.enabled && players.has(button.id)) stopChannel(players.get(button.id), button.stopFade);
+    await persist(); closeModal(); renderAll(); toast('Pad aggiornato.', 'success');
+  });
+  $('#delete-custom-pad', modal)?.addEventListener('click', async () => {
+    if (!await confirmDialog('Eliminare il pad personalizzato?', 'Questa operazione non può essere annullata.')) return;
+    const preset = activePreset(); preset.buttons = preset.buttons.filter((item) => item.id !== button.id);
+    if (players.has(button.id)) stopChannel(players.get(button.id), 0);
+    await persist(); closeModal(); renderAll();
+  });
+}
+function addCustomPad() {
+  const preset = activePreset();
+  const nextSlot = Math.max(STANDARD_BUTTONS, ...preset.buttons.map((button) => button.slot || 0)) + 1;
+  const button = defaultButton(nextSlot); button.custom = true; button.label = `NUOVO PAD ${nextSlot - STANDARD_BUTTONS}`;
+  preset.buttons.push(button); persist().then(() => { renderBoard(); openButtonEditor(button.id); });
+}
+
+function openPlaylistEditor(playlistId = '') {
+  const playlist = playlistId ? getPlaylist(playlistId) : null;
+  const selectedIds = new Set(playlist?.trackIds || []);
+  const modal = openModal(playlist ? 'Modifica playlist' : 'Crea playlist', `
+    <div class="field"><label>NOME PLAYLIST</label><input id="edit-playlist-name" maxlength="70" value="${escapeHtml(playlist?.name || '')}" placeholder="es. Riscaldamento pre-partita"></div>
+    <div class="field"><label>DESCRIZIONE (opzionale)</label><input id="edit-playlist-description" maxlength="120" value="${escapeHtml(playlist?.description || '')}" placeholder="Musica ingresso e riscaldamento"></div>
+    <div class="modal-subhead">SELEZIONA LE TRACCE · MASSIMO ${MAX_PLAYLIST_TRACKS}</div>
+    <div class="field"><input id="playlist-track-search" placeholder="Filtra tracce per nome…"></div>
+    <div class="track-pick-list" id="playlist-track-picks">${state.tracks.map((track) => `<label class="track-pick"><input type="checkbox" value="${track.id}" ${selectedIds.has(track.id) ? 'checked' : ''}><span>${escapeHtml(track.title)}</span><small>${formatTime(track.duration || 0)}</small></label>`).join('') || '<div class="hint" style="padding:8px">Importa prima alcune tracce audio nella libreria.</div>'}</div>
+    <div class="hint" id="playlist-selected-count" style="margin-top:8px">${selectedIds.size} tracce selezionate</div>
+    <div class="modal-subhead">RIPRODUZIONE</div>
+    <div class="check-grid">
+      <label class="check-line"><input type="checkbox" id="edit-playlist-shuffle" ${playlist?.shuffle ? 'checked' : ''}> Riproduzione casuale</label>
+      <label class="check-line"><input type="checkbox" id="edit-playlist-repeat" ${playlist?.repeat ? 'checked' : ''}> Ripeti playlist</label>
+      <label class="check-line"><input type="checkbox" id="edit-playlist-continuous" ${playlist?.continuous ? 'checked' : ''}> Ripetizione continua</label>
+      <label class="check-line"><input type="checkbox" id="edit-playlist-no-duplicates" ${playlist?.preventDuplicates !== false ? 'checked' : ''}> Evita duplicati</label>
+    </div>
+  `, {wide: true, footerHtml: '<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-playlist">SALVA PLAYLIST</button>'});
+  const updateCount = () => {
+    const count = $$('input[type="checkbox"]:checked', $('#playlist-track-picks', modal)).length;
+    $('#playlist-selected-count', modal).textContent = `${count} / ${MAX_PLAYLIST_TRACKS} tracce selezionate`;
+  };
+  $('#playlist-track-picks', modal).addEventListener('change', updateCount);
+  $('#playlist-track-search', modal).addEventListener('input', (event) => {
+    const query = event.target.value.toLowerCase();
+    $$('.track-pick', modal).forEach((item) => item.classList.toggle('hidden', !item.textContent.toLowerCase().includes(query)));
+  });
+  $('#save-playlist', modal).addEventListener('click', async () => {
+    const name = $('#edit-playlist-name', modal).value.trim();
+    if (!name) return toast('Inserisci il nome della playlist.', 'error');
+    const selected = $$('input[type="checkbox"]:checked', $('#playlist-track-picks', modal)).map((input) => input.value);
+    if (selected.length > MAX_PLAYLIST_TRACKS) return toast(`Massimo ${MAX_PLAYLIST_TRACKS} tracce per playlist.`, 'error');
+    const data = {
+      name, description: $('#edit-playlist-description', modal).value.trim(), trackIds: selected,
+      shuffle: $('#edit-playlist-shuffle', modal).checked,
+      repeat: $('#edit-playlist-repeat', modal).checked,
+      continuous: $('#edit-playlist-continuous', modal).checked,
+      preventDuplicates: $('#edit-playlist-no-duplicates', modal).checked
+    };
+    if (data.preventDuplicates) data.trackIds = [...new Set(data.trackIds)];
+    if (playlist) Object.assign(playlist, data); else state.playlists.push({id: uid('playlist'), ...data});
+    await persist(); closeModal(); renderAll(); toast('Playlist salvata.', 'success');
+  });
+}
+async function deletePlaylist(playlistId) {
+  const playlist = getPlaylist(playlistId); if (!playlist) return;
+  if (!await confirmDialog('Eliminare la playlist?', 'I file audio restano nella libreria. I pad associati alla playlist dovranno essere riprogrammati.')) return;
+  state.playlists = state.playlists.filter((p) => p.id !== playlistId);
+  state.presets.forEach((preset) => preset.buttons.forEach((button) => { if (button.sourceType === 'playlist' && button.sourceId === playlistId) { button.sourceType = ''; button.sourceId = ''; } }));
+  await persist(); renderAll();
+}
+
+function openPresetEditor(presetId = '') {
+  const preset = presetId ? state.presets.find((item) => item.id === presetId) : null;
+  const modal = openModal(preset ? 'Modifica preset' : 'Crea preset', `
+    <div class="field"><label>NOME PRESET</label><input id="edit-preset-name" maxlength="50" value="${escapeHtml(preset?.name || '')}" placeholder="es. Campionato U14"></div>
+    <div class="form-grid">
+      <div class="field"><label>COLORE TITOLO</label><input type="color" id="edit-preset-title-color" value="${preset?.titleColor || '#f2f5f8'}"></div>
+      <div class="field"><label>COLORE / TEMA</label><input type="color" id="edit-preset-theme" value="${preset?.theme || '#182838'}"></div>
+    </div>
+    <div class="field"><label>LOGO SQUADRA</label><div style="display:flex;align-items:center;gap:10px"><button type="button" class="small-btn" id="choose-preset-logo">SCEGLI IMMAGINE</button><span class="hint" id="preset-logo-state">${preset?.logoData ? 'Logo caricato' : 'Nessun logo'}</span></div></div>
+    ${preset?.logoData ? `<img src="${preset.logoData}" alt="Logo preset" style="max-width:95px;max-height:75px;object-fit:contain;background:#fff;border-radius:7px;padding:4px">` : ''}
+    <div class="check-grid"><label class="check-line"><input type="checkbox" id="edit-preset-enabled" ${preset?.enabled !== false ? 'checked' : ''}> Preset disponibile nel menu</label></div>
+    <p class="hint">Ogni preset mantiene la propria disposizione dei pad. I file e le playlist sono condivisi nella libreria audio locale.</p>
+    <input id="preset-logo-data" type="hidden" value="${escapeHtml(preset?.logoData || '')}">
+  `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-preset">SALVA PRESET</button>'});
+  $('#choose-preset-logo', modal).addEventListener('click', () => {
+    $('#image-file-picker').onchange = async (event) => {
+      const file = event.target.files?.[0]; if (!file) return;
+      const data = await fileToDataUrl(file);
+      $('#preset-logo-data', modal).value = data;
+      $('#preset-logo-state', modal).textContent = file.name;
+      event.target.value = '';
+    };
+    $('#image-file-picker').click();
+  });
+  $('#save-preset', modal).addEventListener('click', async () => {
+    const name = $('#edit-preset-name', modal).value.trim(); if (!name) return toast('Inserisci un nome per il preset.', 'error');
+    const data = {
+      name, titleColor: $('#edit-preset-title-color', modal).value,
+      theme: $('#edit-preset-theme', modal).value, logoData: $('#preset-logo-data', modal).value,
+      enabled: $('#edit-preset-enabled', modal).checked
+    };
+    if (preset) {
+      Object.assign(preset, data);
+      if (!preset.enabled && state.activePresetId === preset.id) {
+        const fallbackPreset = state.presets.find((item) => item.enabled && item.id !== preset.id);
+        if (fallbackPreset) state.activePresetId = fallbackPreset.id;
+        else preset.enabled = true;
+      }
+    } else {
+      const buttons = Array.from({length: STANDARD_BUTTONS}, (_, i) => defaultButton(i + 1));
+      const created = {id: uid('preset'), ...data, background: 'court', buttons};
+      state.presets.push(created); state.activePresetId = created.id;
+    }
+    await persist(); closeModal(); renderAll(); toast('Preset salvato.', 'success');
+  });
+}
+async function clonePreset(presetId) {
+  const source = state.presets.find((item) => item.id === presetId); if (!source) return;
+  const copy = clone(source); copy.id = uid('preset'); copy.name = `${source.name} (copia)`;
+  copy.buttons = copy.buttons.map((button) => ({...button, id: uid('pad'), usedCount: 0, lastUsed: null}));
+  state.presets.push(copy); await persist(); renderAll(); toast('Preset duplicato.');
+}
+
+function openQueueManager() {
+  const modal = openModal('Coda di riproduzione', state.queue.length ? `<div class="track-pick-list">${state.queue.map((item, index) => `<div class="track-pick"><span>${index + 1}. ${escapeHtml(item.label)}</span><button class="small-btn danger" data-queue-delete="${item.id}">RIMUOVI</button></div>`).join('')}</div>` : '<p class="hint">La coda è vuota. Apri il menu di un pad e scegli "Aggiungi alla coda".</p>', {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button><button class="btn btn-primary" id="queue-clear-modal">SVUOTA CODA</button>'});
+  $$('[data-queue-delete]', modal).forEach((button) => button.addEventListener('click', async () => {
+    state.queue = state.queue.filter((item) => item.id !== button.dataset.queueDelete); await persist(); openQueueManager(); renderAll();
+  }));
+  $('#queue-clear-modal', modal).addEventListener('click', async () => { state.queue = []; await persist(); closeModal(); renderAll(); });
+}
+
+function openPluginsManager() {
+  const p = state.settings.plugins;
+  const modal = openModal('Plugin e widget', `
+    <div class="modal-note">I widget vengono visualizzati nella colonna laterale quando lo spazio è disponibile. Alcune funzionalità web possono dipendere dal sito incorporato.</div>
+    <div class="plugin-grid">
+      <button class="plugin-tile ${p.meter ? 'selected' : ''}" data-plugin="meter"><span class="plugin-symbol">▥</span><span><strong>Audio output meter</strong><small>Livello audio in uscita</small></span></button>
+      <button class="plugin-tile ${p.browser ? 'selected' : ''}" data-plugin="browser"><span class="plugin-symbol">◎</span><span><strong>Mini web browser</strong><small>Pagina web personalizzata</small></span></button>
+      <button class="plugin-tile ${p.notes ? 'selected' : ''}" data-plugin="notes"><span class="plugin-symbol">✎</span><span><strong>Notepad</strong><small>Appunti rapidi per la partita</small></span></button>
+      <button class="plugin-tile ${p.image ? 'selected' : ''}" data-plugin="image"><span class="plugin-symbol">▧</span><span><strong>Immagine personalizzata</strong><small>Logo o grafica evento</small></span></button>
+      <button class="plugin-tile ${p.gain ? 'selected' : ''}" data-plugin="gain"><span class="plugin-symbol">◖</span><span><strong>Live gain control</strong><small>Volume master in tempo reale</small></span></button>
+    </div>
+    <p class="hint" style="margin-top:12px">Nota: i browser Android non consentono a una PWA di silenziare la suoneria o i suoni di sistema; questa funzione richiede un'app nativa con autorizzazioni specifiche.</p>
+  `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button><button class="btn btn-primary" id="save-plugins">APPLICA</button>'});
+  const draft = {...p};
+  $$('[data-plugin]', modal).forEach((tile) => tile.addEventListener('click', () => {
+    const key = tile.dataset.plugin; draft[key] = !draft[key]; tile.classList.toggle('selected', draft[key]);
+  }));
+  $('#save-plugins', modal).addEventListener('click', async () => {
+    state.settings.plugins = draft;
+    if (draft.image && !state.settings.customImage) {
+      closeModal(); openImagePluginPicker(); return;
+    }
+    await persist(); closeModal(); renderAll(); toast('Widget aggiornati.');
+  });
+}
+function openImagePluginPicker() {
+  $('#image-file-picker').onchange = async (event) => {
+    const file = event.target.files?.[0]; if (!file) return;
+    state.settings.customImage = await fileToDataUrl(file); await persist(); renderAll(); event.target.value = '';
+  };
+  $('#image-file-picker').click();
+}
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file);
+  });
+}
+function openBrowserUrlEditor() {
+  const modal = openModal('Indirizzo web del widget', `<div class="field"><label>URL HTTPS</label><input id="browser-url-input" type="url" value="${escapeHtml(state.settings.browserUrl)}" placeholder="https://example.com"></div><p class="hint">Alcuni siti impediscono l'apertura in un riquadro incorporato. In quel caso usa il pulsante Apri in una nuova scheda del widget.</p>`, {footerHtml: '<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-browser-url">SALVA</button>'});
+  $('#save-browser-url', modal).addEventListener('click', async () => {
+    const url = escapeUrl($('#browser-url-input', modal).value);
+    if (!url) return toast('Inserisci un URL http o https valido.', 'error');
+    state.settings.browserUrl = url; await persist(); closeModal(); renderAll();
+  });
+}
+function openSettings() {
+  const modal = openModal('Impostazioni globali', `
+    <div class="modal-subhead" style="margin-top:0">RIPRODUZIONE</div>
+    <div class="form-grid">
+      <div class="field"><label>FADE MANUALE PREDEFINITO (s)</label><input id="setting-fade" type="number" min="0.1" max="30" step="0.1" value="${state.settings.defaultFade}"></div>
+      <div class="field"><label>FADE ON-STOP PREDEFINITO (s)</label><input id="setting-stop-fade" type="number" min="0" max="15" step="0.1" value="${state.settings.stopFade}"></div>
+      <div class="field"><label>ANTI-DOPPIO TOCCO (ms)</label><input id="setting-reclick" type="number" min="0" max="5000" step="50" value="${state.settings.reclickDelay}"></div>
+      <div class="field"><label>TRASPARENZA PULSANTI (%)</label><input id="setting-button-alpha" type="number" min="30" max="100" value="${state.settings.buttonTransparency}"></div>
+      <div class="field"><label>TRASPARENZA WIDGET (%)</label><input id="setting-plugin-alpha" type="number" min="30" max="100" value="${state.settings.pluginTransparency}"></div>
+    </div>
+    <div class="check-grid"><label class="check-line"><input type="checkbox" id="setting-prevent-reclick" ${state.settings.preventReclick ? 'checked' : ''}> Proteggi da tocchi accidentali</label></div>
+    <div class="modal-subhead">ARCHIVIO E PRIVACY</div>
+    <div class="modal-note">I preset, le playlist, le impostazioni e i file audio sono conservati nel database locale di questo browser/dispositivo. Non vengono caricati su un server. Cancella i dati del browser o disinstalla l'app solo dopo aver esportato un backup.</div>
+    <p class="hint">Il browser non permette a questa versione di silenziare la suoneria/sistema, controllare il volume fisico Android o garantire la riproduzione quando il sistema sospende l'app in background.</p>
+  `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-settings">SALVA IMPOSTAZIONI</button>'});
+  $('#save-settings', modal).addEventListener('click', async () => {
+    state.settings.defaultFade = Math.max(.1, Number($('#setting-fade', modal).value) || 1.8);
+    state.settings.stopFade = Math.max(0, Number($('#setting-stop-fade', modal).value) || 0);
+    state.settings.reclickDelay = Math.max(0, Number($('#setting-reclick', modal).value) || 0);
+    state.settings.buttonTransparency = Math.min(100, Math.max(30, Number($('#setting-button-alpha', modal).value) || 100));
+    state.settings.pluginTransparency = Math.min(100, Math.max(30, Number($('#setting-plugin-alpha', modal).value) || 100));
+    state.settings.preventReclick = $('#setting-prevent-reclick', modal).checked;
+    await persist(); closeModal(); renderAll(); toast('Impostazioni salvate.');
+  });
+}
+
+async function exportBackup() {
+  toast('Preparazione backup: potrebbe richiedere qualche secondo…');
+  try {
+    const tracks = [];
+    for (const track of state.tracks) {
+      const blob = await dbGet('audio', track.audioKey);
+      if (!blob) continue;
+      tracks.push({...track, audioBase64: await blobToBase64(blob)});
+    }
+    const backup = {app: 'CourtSide Soundboard', version: APP_VERSION, exportedAt: new Date().toISOString(), state: clone(state), tracks};
+    const blob = new Blob([JSON.stringify(backup)], {type: 'application/json'});
+    downloadBlob(blob, `courtside-backup-${new Date().toISOString().slice(0,10)}.json`);
+    toast(`Backup esportato · ${formatBytes(blob.size)}`, 'success');
+  } catch (error) { toast(`Backup non riuscito: ${error.message}`, 'error'); }
+}
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = reject; reader.readAsDataURL(blob);
+  });
+}
+function base64ToBlob(base64, type = 'application/octet-stream') {
+  const binary = atob(base64); const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], {type});
+}
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob); const anchor = document.createElement('a');
+  anchor.href = url; anchor.download = filename; document.body.append(anchor); anchor.click(); anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+async function importBackup(file) {
+  try {
+    const backup = JSON.parse(await file.text());
+    if (backup.app !== 'CourtSide Soundboard' || !backup.state || !Array.isArray(backup.tracks)) throw new Error('File di backup non riconosciuto.');
+    if (!await confirmDialog('Ripristinare il backup?', 'I dati correnti di CourtSide su questo dispositivo verranno sostituiti dai dati del backup.')) return;
+    const restored = backup.state;
+    for (const item of restored.tracks || []) {
+      const entry = backup.tracks.find((candidate) => candidate.id === item.id);
+      if (entry?.audioBase64) await dbPut('audio', base64ToBlob(entry.audioBase64, item.type), item.audioKey);
+    }
+    state = restored;
+    if (!state.presets?.length) throw new Error('Il backup non contiene preset.');
+    state.activePresetId = state.presets.some((p) => p.id === state.activePresetId) ? state.activePresetId : state.presets[0].id;
+    await persist(); closeModal(); renderAll(); toast('Backup ripristinato correttamente.', 'success');
+  } catch (error) { toast(`Ripristino non riuscito: ${error.message}`, 'error'); }
+}
+function openBackupManager() {
+  openModal('Backup / Ripristino', `
+    <div class="modal-note">Il backup include preset, pulsanti, playlist, impostazioni e file audio importati. Il file può essere voluminoso: conserva una copia in un luogo sicuro.</div>
+    <div class="playlist-card" style="margin-bottom:10px"><div class="card-kicker">EXPORT</div><h3>Esporta tutti i dati</h3><p>Crea un unico file JSON con i tuoi media e le configurazioni.</p><div class="playlist-card-actions"><button class="btn btn-primary" id="backup-export">ESPORTA BACKUP</button></div></div>
+    <div class="playlist-card"><div class="card-kicker">IMPORT</div><h3>Ripristina da backup</h3><p>Carica un backup creato con CourtSide Soundboard.</p><div class="playlist-card-actions"><button class="small-btn" id="backup-import">SCEGLI BACKUP</button></div></div>
+  `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button>'});
+  $('#backup-export').addEventListener('click', exportBackup);
+  $('#backup-import').addEventListener('click', () => { $('#backup-file-picker').onchange = (event) => { const file = event.target.files?.[0]; if (file) importBackup(file); event.target.value = ''; }; $('#backup-file-picker').click(); });
+}
+
+function openNotesEditor() {
+  const modal = openModal('Note rapide', `<div class="field"><label>APPUNTI PER LA PARTITA</label><textarea id="notes-modal-input" rows="8" placeholder="Scaletta, comunicazioni, promemoria…">${escapeHtml(state.settings.notes || '')}</textarea></div><p class="hint">Le note vengono conservate solo su questo dispositivo e sono incluse nel backup.</p>`, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button><button class="btn btn-primary" id="save-notes-modal">SALVA NOTE</button>'});
+  $('#save-notes-modal', modal).addEventListener('click', async () => { state.settings.notes = $('#notes-modal-input', modal).value; $('#quick-notes').value = state.settings.notes; await persist(); closeModal(); toast('Note salvate.'); });
+}
+function setView(view) {
+  currentView = view;
+  $$('.view').forEach((element) => element.classList.toggle('active', element.id === `view-${view}`));
+  $$('.nav-item[data-view]').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
+  if (view === 'board') renderBoard();
+}
+
+function bindEvents() {
+  $('#audio-file-picker').addEventListener('change', (event) => { importFiles(event.target.files); event.target.value = ''; });
+  $('#add-audio-main').addEventListener('click', () => $('#audio-file-picker').click());
+  $('#add-audio-library').addEventListener('click', () => $('#audio-file-picker').click());
+  $('#track-search').addEventListener('input', renderLibrary);
+  $('#master-volume').addEventListener('input', (event) => {
+    state.settings.masterVolume = Number(event.target.value); updateMasterGain();
+    $('#live-gain') && ($('#live-gain').value = event.target.value);
+    $('#live-gain-label') && ($('#live-gain-label').textContent = `${event.target.value}%`);
+    persist();
+  });
+  $('#mute-toggle').addEventListener('click', () => { state.settings.muted = !state.settings.muted; updateMasterGain(); persist(); });
+  $('#fade-all').addEventListener('click', fadeAll);
+  $('#edit-toggle').addEventListener('click', () => { editMode = !editMode; renderBoard(); toast(editMode ? 'Modifica attiva: configura e trascina i pad.' : 'Modalità presentazione attiva.'); });
+  $('#screen-lock').addEventListener('click', () => $('#lock-screen').classList.remove('hidden'));
+  $('#unlock-screen').addEventListener('click', () => $('#lock-screen').classList.add('hidden'));
+  $('#settings-button').addEventListener('click', openSettings);
+  $('#create-playlist').addEventListener('click', () => openPlaylistEditor());
+  $('#create-preset').addEventListener('click', () => openPresetEditor());
+  $('#pad-count-toggle').addEventListener('click', async () => { state.settings.compactPadView = !state.settings.compactPadView; await persist(); renderBoard(); });
+  $('#clear-tracking').addEventListener('click', async () => {
+    allButtons().forEach((button) => { button.usedCount = 0; button.lastUsed = null; }); await persist(); renderBoard();
+  });
+  $('#clear-queue').addEventListener('click', async () => { state.queue = []; await persist(); renderNowPlaying(); });
+  $('#quick-notes').value = state?.settings?.notes || '';
+  $('#quick-notes').addEventListener('input', () => { state.settings.notes = $('#quick-notes').value; persist(); });
+  $('#prev-preset').addEventListener('click', () => switchPreset(-1));
+  $('#next-preset').addEventListener('click', () => switchPreset(1));
+  $('#preset-select').addEventListener('change', async (event) => { state.activePresetId = event.target.value; await persist(); renderAll(); });
+  $('#install-button').addEventListener('click', async () => {
+    if (deferredInstallPrompt) { deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; deferredInstallPrompt = null; $('#install-button').classList.add('hidden'); }
+    else toast('Apri il menu di Chrome e scegli “Installa app” o “Aggiungi a schermata Home”.');
+  });
+
+  document.addEventListener('click', async (event) => {
+    const nav = event.target.closest('[data-view]');
+    if (nav) return setView(nav.dataset.view);
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    if (action === 'queue') return openQueueManager();
+    if (action === 'plugins') return openPluginsManager();
+    if (action === 'backup') return openBackupManager();
+    if (action === 'notes') return openNotesEditor();
+    if (action === 'import-audio') return $('#audio-file-picker').click();
+    if (action === 'create-playlist') return openPlaylistEditor();
+    if (action === 'browser-url') return openBrowserUrlEditor();
+
+    const addCustom = event.target.closest('[data-add-custom-pad]');
+    if (addCustom) return addCustomPad();
+    const padMenu = event.target.closest('[data-pad-menu]');
+    if (padMenu) { event.stopPropagation(); return openButtonEditor(padMenu.dataset.padMenu); }
+    const pad = event.target.closest('[data-pad-id]');
+    if (pad && !padMenu) {
+      if (suppressPadClick) { suppressPadClick = false; event.preventDefault(); return; }
+      const id = pad.dataset.padId;
+      if (editMode) return openButtonEditor(id);
+      return startButton(id);
+    }
+    const trackEdit = event.target.closest('[data-track-edit]'); if (trackEdit) return openTrackEditor(trackEdit.dataset.trackEdit);
+    const trackPreview = event.target.closest('[data-track-preview]'); if (trackPreview) return previewTrack(trackPreview.dataset.trackPreview);
+    const trackDelete = event.target.closest('[data-track-delete]'); if (trackDelete) return deleteTrack(trackDelete.dataset.trackDelete);
+    const playlistEdit = event.target.closest('[data-playlist-edit]'); if (playlistEdit) return openPlaylistEditor(playlistEdit.dataset.playlistEdit);
+    const playlistDelete = event.target.closest('[data-playlist-delete]'); if (playlistDelete) return deletePlaylist(playlistDelete.dataset.playlistDelete);
+    const playlistPlay = event.target.closest('[data-playlist-play]'); if (playlistPlay) {
+      const button = defaultButton(999); button.id = uid('quickplay'); button.custom = true; button.label = getPlaylist(playlistPlay.dataset.playlistPlay)?.name || 'Playlist'; button.sourceType = 'playlist'; button.sourceId = playlistPlay.dataset.playlistPlay; tempButtons.set(button.id, button); setView('board'); await startButton(button.id); return;
+    }
+    const presetUse = event.target.closest('[data-preset-use]'); if (presetUse) { state.activePresetId = presetUse.dataset.presetUse; await persist(); renderAll(); setView('board'); return; }
+    const presetEdit = event.target.closest('[data-preset-edit]'); if (presetEdit) return openPresetEditor(presetEdit.dataset.presetEdit);
+    const presetClone = event.target.closest('[data-preset-clone]'); if (presetClone) return clonePreset(presetClone.dataset.presetClone);
+    const playerPause = event.target.closest('[data-player-pause]'); if (playerPause) { const p = players.get(playerPause.dataset.playerPause); if (p?.paused) resumeChannel(p); else if (p) pauseChannel(p); return; }
+    const playerStop = event.target.closest('[data-player-stop]'); if (playerStop) { const p = players.get(playerStop.dataset.playerStop); if (p) stopChannel(p, .25); return; }
+    const queueRemove = event.target.closest('[data-queue-remove]'); if (queueRemove) { state.queue = state.queue.filter((item) => item.id !== queueRemove.dataset.queueRemove); await persist(); renderNowPlaying(); return; }
+  });
+
+  // Long press = pause/resume; a normal tap = play/stop.
+  let holdTimer = 0, holdTriggered = false, pointerButton = null;
+  const grid = $('#soundboard-grid');
+  grid.addEventListener('keydown', (event) => {
+    const pad = event.target.closest('[data-pad-id]');
+    if (!pad || !['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    if (editMode) openButtonEditor(pad.dataset.padId); else startButton(pad.dataset.padId);
+  });
+  grid.addEventListener('pointerdown', (event) => {
+    const pad = event.target.closest('[data-pad-id]');
+    if (!pad || editMode || event.target.closest('[data-pad-menu]')) return;
+    pointerButton = pad.dataset.padId; holdTriggered = false;
+    holdTimer = setTimeout(() => {
+      const channel = players.get(pointerButton);
+      if (channel) { holdTriggered = true; suppressPadClick = true; setTimeout(() => { suppressPadClick = false; }, 1200); if (channel.paused) resumeChannel(channel); else pauseChannel(channel); }
+    }, 560);
+  });
+  ['pointerup','pointerleave','pointercancel'].forEach((name) => grid.addEventListener(name, () => { clearTimeout(holdTimer); if (holdTriggered) { holdTriggered = false; pointerButton = null; } }));
+  grid.addEventListener('dragstart', (event) => {
+    if (!editMode) return event.preventDefault();
+    const pad = event.target.closest('[data-pad-id]'); if (!pad) return event.preventDefault();
+    draggingButtonId = pad.dataset.padId; event.dataTransfer.effectAllowed = 'move';
+  });
+  grid.addEventListener('dragover', (event) => { if (editMode && event.target.closest('[data-pad-id]')) event.preventDefault(); });
+  grid.addEventListener('drop', async (event) => {
+    if (!editMode || !draggingButtonId) return;
+    const target = event.target.closest('[data-pad-id]'); if (!target) return;
+    event.preventDefault();
+    const buttons = activePreset().buttons;
+    const from = buttons.findIndex((button) => button.id === draggingButtonId);
+    const to = buttons.findIndex((button) => button.id === target.dataset.padId);
+    if (from >= 0 && to >= 0 && from !== to) { const [moved] = buttons.splice(from, 1); buttons.splice(to, 0, moved); buttons.forEach((button, index) => button.slot = index + 1); await persist(); renderBoard(); }
+    draggingButtonId = null;
+  });
+
+  $$('.filter-pill').forEach((button) => button.addEventListener('click', () => {
+    activeTrackFilter = button.dataset.trackFilter; $$('.filter-pill').forEach((pill) => pill.classList.toggle('active', pill === button)); renderLibrary();
+  }));
+  window.addEventListener('online', renderStatus); window.addEventListener('offline', renderStatus);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && players.size) requestWakeLock(); });
+  $('#backup-file-picker').addEventListener('change', (event) => { const file = event.target.files?.[0]; if (file) importBackup(file); event.target.value = ''; });
+}
+
+async function switchPreset(direction) {
+  const enabled = state.presets.filter((preset) => preset.enabled);
+  if (enabled.length < 2) return;
+  const index = enabled.findIndex((preset) => preset.id === state.activePresetId);
+  const next = enabled[(index + direction + enabled.length) % enabled.length];
+  state.activePresetId = next.id; await persist(); renderAll();
+}
+
+async function initialize() {
+  try {
+    db = await openDatabase();
+    state = await dbGet('meta', 'state') || freshState();
+    if (!state.presets?.length) state = freshState();
+    state.settings = {...freshState().settings, ...(state.settings || {})};
+    state.settings.plugins = {...freshState().settings.plugins, ...(state.settings.plugins || {})};
+    state.presets.forEach((preset) => {
+      preset.buttons ||= [];
+      for (let i = preset.buttons.length; i < STANDARD_BUTTONS; i++) preset.buttons.push(defaultButton(i + 1));
+      preset.buttons.forEach((button, index) => { button.slot ??= index + 1; button.enabled ??= true; button.borderColor ||= '#405a73'; button.size ||= 'normal'; });
+    });
+    if (!state.presets.some((preset) => preset.id === state.activePresetId)) state.activePresetId = state.presets[0].id;
+    await persist();
+  } catch (error) {
+    console.error(error);
+    document.body.innerHTML = `<div style="max-width:620px;margin:10vh auto;padding:24px;color:#eef3f8;font:14px system-ui;background:#182838;border:1px solid #40546a;border-radius:14px"><h2>Archivio locale non disponibile</h2><p>${escapeHtml(error.message)}</p><p>Apri CourtSide da Chrome aggiornato usando un indirizzo HTTPS oppure da localhost.</p></div>`;
+    return;
+  }
+  $('#quick-notes').value = state.settings.notes || '';
+  bindEvents(); renderAll();
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('./sw.js').then(() => {}).catch((error) => console.warn('Service worker non registrato', error));
+  }
+  if (window.matchMedia('(display-mode: standalone)').matches) $('#install-button').classList.add('hidden');
+}
+
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault(); deferredInstallPrompt = event; $('#install-button').classList.remove('hidden');
+});
+window.addEventListener('appinstalled', () => { $('#install-button').classList.add('hidden'); toast('CourtSide installata sul dispositivo.', 'success'); });
+
+initialize();
