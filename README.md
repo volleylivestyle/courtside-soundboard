@@ -1,4 +1,4 @@
-# CourtSide Soundboard 2.0.0
+# CourtSide Soundboard 2.1.0
 
 ## Novità di questa versione
 
@@ -184,3 +184,14 @@ Riferimenti pubblici:
 - Attivare MODIFICA e provare sia **NUOVO PAD** sia **NUOVO TASTO LIST**.
 - Verificare che un brano singolo resti nel riquadro BRANI, una playlist nel riquadro PLAYLIST / LIST e un audio oltre 30 minuti nel riquadro PLAYLIST / LIST.
 - Provare il trascinamento tra pad all'interno dello stesso gruppo: il riordino conserva la separazione BRANI prima e LIST in fondo.
+
+
+## Novità della versione 2.1.0
+
+- La PWA installata richiede la modalità `fullscreen` tramite il manifest, per nascondere la barra di stato Android con orario, data, batteria e indicatori di sistema. Il browser può applicare la modifica dopo aver aggiornato il manifest dell'app installata e riavviato CourtSide.
+- Rimossi i titoli visibili dei gruppi BRANI e PLAYLIST/LIST. Restano le due sezioni distinte, con un bordo esterno marcato da 3 px: oro per i brani e azzurro per le playlist/audio lunghi.
+- Nessuna modifica al database locale, ai preset, alle playlist o ai file audio.
+
+### Nota sulla modalità fullscreen Android
+
+La proprietà `display` del manifest è impostata su `fullscreen`, con `display_override` che preferisce `fullscreen` e ricade su `standalone` solo quando non supportato. La barra di sistema può essere nuovamente mostrata temporaneamente con un gesto dal bordo superiore, secondo il comportamento del dispositivo Android. Se l'icona installata non recepisce immediatamente il nuovo display mode, chiudi completamente l'app, aprila quando il browser ha aggiornato il manifest e riprova. Non cancellare i dati del sito.

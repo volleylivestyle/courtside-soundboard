@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -585,12 +585,10 @@ function renderBoard() {
   const addListPad = editMode ? `<button class="sound-pad empty add-pad" type="button" data-add-custom-pad="playlist"><div class="pad-top"></div><div><div class="pad-name">NUOVO TASTO LIST</div><div class="pad-source">Associa una playlist</div></div><div class="pad-bottom"><span class="pad-type">LIST</span><span class="pad-play">＋</span></div></button>` : '';
   const trackSection = (trackButtons.length || editMode) ? `
     <section class="pad-group-box pad-group-tracks" aria-label="Brani singoli">
-      <div class="pad-group-heading"><span>BRANI</span></div>
       <div class="pad-group-grid">${trackButtons.map(renderPad).join('')}${addTrackPad}</div>
     </section>` : '';
   const listSection = (listButtons.length || editMode) ? `
     <section class="pad-group-box pad-group-lists" aria-label="Playlist e audio lunghi">
-      <div class="pad-group-heading"><span>PLAYLIST / LIST</span></div>
       <div class="pad-group-grid">${listButtons.map(renderPad).join('')}${addListPad}${(!listButtons.length && !editMode) ? '<div class="pad-group-empty"></div>' : ''}</div>
     </section>` : '';
 

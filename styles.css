@@ -420,3 +420,27 @@ html,body{background:#242a2f;color:#f5f6f7}
   #app[data-active-view="board"] .pad-group-grid{grid-auto-rows:minmax(78px,auto)}
   #app[data-active-view="board"] .pad-group-grid .sound-pad{min-height:78px}
 }
+
+
+/* CourtSide 2.1.0 — hide Android status/navigation chrome in installed PWA via manifest;
+   visually separate BRANO and LIST groups using thick frames with no section titles. */
+#app[data-active-view="board"] .pad-group-box{
+  border-width:3px!important;
+  border-style:solid!important;
+  border-radius:12px!important;
+  padding:8px!important;
+}
+#app[data-active-view="board"] .pad-group-tracks{
+  border-color:rgba(215,173,69,.96)!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 0 0 1px rgba(215,173,69,.12),0 5px 16px rgba(0,0,0,.18)!important;
+}
+#app[data-active-view="board"] .pad-group-lists{
+  border-color:rgba(88,169,223,.98)!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 0 0 1px rgba(88,169,223,.12),0 5px 16px rgba(0,0,0,.18)!important;
+}
+#app[data-active-view="board"] .pad-group-heading{
+  display:none!important;
+}
+#app[data-active-view="board"] .pad-group-grid{
+  margin:0!important;
+}
