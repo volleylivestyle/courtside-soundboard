@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '2.4.2';
+const APP_VERSION = '2.4.3';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -43,6 +43,7 @@ let deferredInstallPrompt = null;
 let activeTrackFilter = 'all';
 let currentView = 'board';
 let audioUrls = new Map();
+let activeModalCleanup = null;
 
 function defaultButton(slot) {
   return {
@@ -328,6 +329,7 @@ function toast(message, type = '') {
 }
 
 function openModal(title, bodyHtml, options = {}) {
+  if (activeModalCleanup) { try { activeModalCleanup(); } catch {} activeModalCleanup = null; }
   const root = $('#modal-root');
   const modalId = uid('modal');
   root.innerHTML = `
@@ -345,7 +347,10 @@ function openModal(title, bodyHtml, options = {}) {
   root.querySelectorAll('[data-close-modal]').forEach((button) => button.addEventListener('click', closeModal));
   return root.querySelector(`#${modalId}`);
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
+function closeModal() {
+  if (activeModalCleanup) { try { activeModalCleanup(); } catch {} activeModalCleanup = null; }
+  $('#modal-root').innerHTML = '';
+}
 
 function escapeUrl(value) {
   try {
@@ -834,16 +839,45 @@ async function previewTrack(trackId) {
 function openTrackEditor(trackId, returnToButtonId = '') {
   const track = getTrack(trackId);
   if (!track) return;
-  const end = track.trimEnd == null ? track.duration : track.trimEnd;
+  const duration = Math.max(0, Number(track.duration) || 0);
+  const initialEnd = track.trimEnd == null ? duration : Math.min(duration || Number(track.trimEnd), Number(track.trimEnd));
+  const safeStart = Math.max(0, Math.min(Number(track.trimStart) || 0, Math.max(0, initialEnd - .1)));
+  const safeEnd = Math.max(safeStart + .1, initialEnd || duration || safeStart + .1);
+  const rangeMax = Math.max(duration, safeEnd, .1);
+  const missingAudio = Boolean(track.missing);
   const modal = openModal('Modifica traccia audio', `
-    <div class="track-editor-meta">${escapeHtml(track.originalName)} · ${formatBytes(track.size)} · ${formatTime(track.duration)}</div>
+    <div class="track-editor-meta">${escapeHtml(track.originalName)} · ${formatBytes(track.size)} · ${formatTime(duration)}</div>
     <div class="field"><label>NOME VISUALIZZATO</label><input id="edit-track-title" maxlength="90" value="${escapeHtml(track.title)}"></div>
     <div class="field"><label>TAG (separati da virgola)</label><input id="edit-track-tags" value="${escapeHtml((track.tags || []).join(', '))}" placeholder="ingresso, riscaldamento, ace"></div>
-    <div class="modal-subhead">TAGLIO AUDIO</div>
-    <div class="form-grid">
-      <div class="field"><label>INIZIO (secondi)</label><input id="edit-track-start" type="number" min="0" max="${track.duration}" step="0.01" value="${Number(track.trimStart || 0).toFixed(2)}"></div>
-      <div class="field"><label>FINE (secondi)</label><input id="edit-track-end" type="number" min="0.01" max="${track.duration}" step="0.01" value="${Number(end || track.duration).toFixed(2)}"></div>
-    </div>
+
+    <section class="track-trim-panel" aria-label="Selezione del tratto audio">
+      <div class="track-trim-heading"><strong>TAGLIO AUDIO</strong><span>TRASCINA GLI INDICATORI</span></div>
+      <div class="trim-timeline-wrap">
+        <div class="trim-timeline" id="edit-track-timeline" style="--trim-start:${duration ? safeStart / rangeMax * 100 : 0}%;--trim-end:${duration ? safeEnd / rangeMax * 100 : 100}%;--trim-playhead:${duration ? safeStart / rangeMax * 100 : 0}%">
+          <div class="trim-timeline-base"></div>
+          <div class="trim-timeline-selection" id="edit-track-selection"></div>
+          <div class="trim-timeline-playhead" id="edit-track-playhead"></div>
+          <input id="edit-track-start-range" class="trim-range trim-range-start" type="range" min="0" max="${rangeMax}" step="0.01" value="${safeStart}" aria-label="Punto di inizio">
+          <input id="edit-track-end-range" class="trim-range trim-range-end" type="range" min="0" max="${rangeMax}" step="0.01" value="${safeEnd}" aria-label="Punto di fine">
+        </div>
+        <div class="trim-timeline-labels"><span>0:00</span><span>${formatTime(duration)}</span></div>
+      </div>
+      <div class="trim-time-fields">
+        <div class="field"><label>INIZIO · SECONDI</label><input id="edit-track-start" type="number" min="0" max="${rangeMax}" step="0.01" value="${safeStart.toFixed(2)}"></div>
+        <div class="field"><label>FINE · SECONDI</label><input id="edit-track-end" type="number" min="0.01" max="${rangeMax}" step="0.01" value="${safeEnd.toFixed(2)}"></div>
+      </div>
+      <div class="track-preview-panel">
+        <div class="track-preview-actions">
+          <button type="button" class="btn btn-primary" id="edit-track-preview-play" ${missingAudio ? 'disabled' : ''}>▶ ASCOLTA SELEZIONE</button>
+          <button type="button" class="btn btn-quiet" id="edit-track-preview-stop" disabled>■ STOP</button>
+          <span class="track-preview-status" id="edit-track-preview-status">${missingAudio ? 'File audio da collegare' : 'Anteprima pronta'}</span>
+        </div>
+        <div class="track-preview-progress"><div id="edit-track-preview-progress"></div></div>
+        <div class="track-preview-time"><span id="edit-track-preview-current">${formatTime(safeStart)}</span><span id="edit-track-preview-finish">${formatTime(safeEnd)}</span></div>
+      </div>
+      <p class="hint">Sposta i due indicatori per scegliere inizio e fine. Puoi anche inserire i secondi manualmente. ASCOLTA SELEZIONE riproduce soltanto il tratto compreso tra i due punti.</p>
+    </section>
+
     <div class="modal-subhead">DISSOLVENZE E GUADAGNO</div>
     <div class="form-grid">
       <div class="field"><label>FADE IN (secondi)</label><input id="edit-track-fade-in" type="number" min="0" max="30" step="0.1" value="${Number(track.fadeIn || 0)}"></div>
@@ -851,13 +885,193 @@ function openTrackEditor(trackId, returnToButtonId = '') {
       <div class="field full"><label>GUADAGNO TRACCIA · 0–200%</label><div class="range-line"><input id="edit-track-gain" type="range" min="0" max="200" value="${Math.round((track.gain ?? 1) * 100)}"><output id="edit-track-gain-label">${Math.round((track.gain ?? 1) * 100)}%</output></div></div>
     </div>
     <p class="hint">I punti di taglio e le dissolvenze sono applicati in riproduzione, senza modificare il file originale. Il guadagno può superare il 100%: usa valori alti con attenzione per evitare distorsione.</p>
-  `, {footerHtml: '<button class="btn btn-quiet" id="cancel-track-edit">ANNULLA</button><button class="btn btn-primary" id="save-track-edit">SALVA MODIFICHE</button>'});
-  $('#cancel-track-edit', modal).addEventListener('click', () => { closeModal(); if (returnToButtonId) openButtonEditor(returnToButtonId); });
+  `, {wide: true, fullscreen: true, footerHtml: '<button class="btn btn-quiet" id="cancel-track-edit">ANNULLA</button><button class="btn btn-primary" id="save-track-edit">SALVA MODIFICHE</button>'});
+
+  const startRange = $('#edit-track-start-range', modal);
+  const endRange = $('#edit-track-end-range', modal);
+  const startInput = $('#edit-track-start', modal);
+  const endInput = $('#edit-track-end', modal);
+  const timeline = $('#edit-track-timeline', modal);
+  const playButton = $('#edit-track-preview-play', modal);
+  const stopButton = $('#edit-track-preview-stop', modal);
   const gain = $('#edit-track-gain', modal);
+  let previewAudio = null;
+  let previewUrl = '';
+  let previewReady = false;
+  let previewLoading = false;
+
+  const currentStart = () => Math.max(0, Number(startRange.value) || 0);
+  const currentEnd = () => Math.max(currentStart() + .1, Number(endRange.value) || rangeMax);
+  const updatePreviewLabels = (time = currentStart()) => {
+    $('#edit-track-preview-current', modal).textContent = formatTime(time);
+    $('#edit-track-preview-finish', modal).textContent = formatTime(currentEnd());
+  };
+  const updateTimeline = (playTime = null) => {
+    const start = currentStart();
+    const finish = currentEnd();
+    const startPct = Math.max(0, Math.min(100, start / rangeMax * 100));
+    const endPct = Math.max(startPct, Math.min(100, finish / rangeMax * 100));
+    const playPct = playTime == null ? startPct : Math.max(0, Math.min(100, Number(playTime) / rangeMax * 100));
+    timeline.style.setProperty('--trim-start', `${startPct}%`);
+    timeline.style.setProperty('--trim-end', `${endPct}%`);
+    timeline.style.setProperty('--trim-playhead', `${playPct}%`);
+    $('#edit-track-selection', modal).style.left = `${startPct}%`;
+    $('#edit-track-selection', modal).style.width = `${Math.max(0, endPct - startPct)}%`;
+    $('#edit-track-playhead', modal).style.left = `${playPct}%`;
+    updatePreviewLabels(playTime == null ? start : playTime);
+  };
+  const clampStart = (value) => Math.max(0, Math.min(rangeMax - .1, Number(value) || 0));
+  const clampEnd = (value) => Math.max(.1, Math.min(rangeMax, Number(value) || rangeMax));
+  const syncFromRanges = (changed) => {
+    let start = clampStart(startRange.value);
+    let finish = clampEnd(endRange.value);
+    if (finish - start < .1) {
+      if (changed === 'start') start = Math.max(0, finish - .1);
+      else finish = Math.min(rangeMax, start + .1);
+    }
+    startRange.value = String(start);
+    endRange.value = String(finish);
+    startInput.value = start.toFixed(2);
+    endInput.value = finish.toFixed(2);
+    updateTimeline(previewAudio && !previewAudio.paused ? previewAudio.currentTime : null);
+    if (previewAudio && !previewAudio.paused && previewAudio.currentTime >= finish) {
+      previewAudio.pause();
+      previewAudio.currentTime = finish;
+      setPreviewState(false, 'Fine selezione');
+    } else if (previewAudio && !previewAudio.paused && previewAudio.currentTime < start) {
+      previewAudio.currentTime = start;
+    }
+  };
+  const syncFromNumberInputs = (changed) => {
+    let start = clampStart(startInput.value);
+    let finish = clampEnd(endInput.value);
+    if (finish - start < .1) {
+      if (changed === 'start') start = Math.max(0, finish - .1);
+      else finish = Math.min(rangeMax, start + .1);
+    }
+    startRange.value = String(start);
+    endRange.value = String(finish);
+    startInput.value = start.toFixed(2);
+    endInput.value = finish.toFixed(2);
+    updateTimeline(previewAudio && !previewAudio.paused ? previewAudio.currentTime : null);
+  };
+  function setPreviewState(playing, message = '') {
+    playButton.textContent = playing ? 'Ⅱ PAUSA ANTEPRIMA' : '▶ ASCOLTA SELEZIONE';
+    stopButton.disabled = !previewReady;
+    $('#edit-track-preview-status', modal).textContent = message || (playing ? 'Riproduzione in corso' : 'Anteprima pronta');
+  }
+  const updatePlayhead = () => {
+    if (!previewAudio) return;
+    const time = Number(previewAudio.currentTime) || 0;
+    updateTimeline(time);
+    const start = currentStart();
+    const finish = currentEnd();
+    const progress = Math.max(0, Math.min(100, (time - start) / Math.max(.1, finish - start) * 100));
+    $('#edit-track-preview-progress', modal).style.width = `${progress}%`;
+    if (!previewAudio.paused && time >= finish - .025) {
+      previewAudio.pause();
+      previewAudio.currentTime = finish;
+      setPreviewState(false, 'Fine selezione');
+      updatePlayhead();
+    }
+  };
+  const ensurePreviewAudio = async () => {
+    if (previewAudio && previewReady) return previewAudio;
+    if (previewLoading) return null;
+    previewLoading = true;
+    try {
+      const blob = await dbGet('audio', track.audioKey);
+      if (!blob) throw new Error('File audio non disponibile: collega nuovamente questo brano.');
+      previewUrl = URL.createObjectURL(blob);
+      previewAudio = new Audio();
+      previewAudio.preload = 'auto';
+      previewAudio.src = previewUrl;
+      previewAudio.volume = state.settings.muted ? 0 : Math.max(0, Math.min(1, Number(state.settings.masterVolume) / 100));
+      previewAudio.addEventListener('timeupdate', updatePlayhead);
+      previewAudio.addEventListener('ended', () => { setPreviewState(false, 'Fine selezione'); updatePlayhead(); });
+      previewAudio.addEventListener('error', () => setPreviewState(false, 'Impossibile leggere il file audio'));
+      await new Promise((resolve, reject) => {
+        if (previewAudio.readyState >= 1) return resolve();
+        const timer = setTimeout(() => reject(new Error('Caricamento anteprima scaduto.')), 12000);
+        previewAudio.addEventListener('loadedmetadata', () => { clearTimeout(timer); resolve(); }, {once: true});
+        previewAudio.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Formato audio non supportato per l’anteprima.')); }, {once: true});
+        previewAudio.load();
+      });
+      const actualDuration = Number(previewAudio.duration);
+      if (Number.isFinite(actualDuration) && actualDuration > 0) {
+        track.duration = actualDuration;
+        startRange.max = String(actualDuration); endRange.max = String(actualDuration);
+        startInput.max = String(actualDuration); endInput.max = String(actualDuration);
+        const safeFinish = Math.min(currentEnd(), actualDuration);
+        endRange.value = String(Math.max(currentStart() + .1, safeFinish));
+        endInput.value = Number(endRange.value).toFixed(2);
+      }
+      previewReady = true;
+      updateTimeline();
+      stopButton.disabled = false;
+      return previewAudio;
+    } finally { previewLoading = false; }
+  };
+
+  startRange.addEventListener('input', () => syncFromRanges('start'));
+  endRange.addEventListener('input', () => syncFromRanges('end'));
+  startInput.addEventListener('change', () => syncFromNumberInputs('start'));
+  endInput.addEventListener('change', () => syncFromNumberInputs('end'));
+  timeline.addEventListener('click', (event) => {
+    if (event.target instanceof HTMLInputElement) return;
+    if (!previewAudio) return;
+    const rect = timeline.getBoundingClientRect();
+    const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const targetTime = fraction * rangeMax;
+    previewAudio.currentTime = Math.max(currentStart(), Math.min(targetTime, currentEnd()));
+    updatePlayhead();
+  });
+  playButton.addEventListener('click', async () => {
+    try {
+      const audio = await ensurePreviewAudio();
+      if (!audio) return;
+      if (!audio.paused) {
+        audio.pause();
+        setPreviewState(false, 'Anteprima in pausa');
+        return;
+      }
+      const start = currentStart();
+      const finish = currentEnd();
+      if (finish - start < .1) return toast('Seleziona un tratto audio valido.', 'error');
+      if (audio.currentTime < start || audio.currentTime >= finish - .025) audio.currentTime = start;
+      audio.volume = state.settings.muted ? 0 : Math.max(0, Math.min(1, Number(state.settings.masterVolume) / 100));
+      await audio.play();
+      setPreviewState(true, 'Riproduzione in corso');
+      updatePlayhead();
+    } catch (error) {
+      setPreviewState(false, error.message || 'Anteprima non disponibile');
+      toast(error.message || 'Impossibile avviare l’anteprima.', 'error');
+    }
+  });
+  stopButton.addEventListener('click', () => {
+    if (!previewAudio) return;
+    previewAudio.pause();
+    previewAudio.currentTime = currentStart();
+    $('#edit-track-preview-progress', modal).style.width = '0%';
+    setPreviewState(false, 'Anteprima fermata');
+    updatePlayhead();
+  });
   gain.addEventListener('input', () => $('#edit-track-gain-label', modal).textContent = `${gain.value}%`);
+
+  activeModalCleanup = () => {
+    if (previewAudio) {
+      previewAudio.pause();
+      previewAudio.removeAttribute('src');
+      previewAudio.load();
+      previewAudio = null;
+    }
+    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = ''; }
+  };
+  updateTimeline();
+  $('#cancel-track-edit', modal).addEventListener('click', () => { closeModal(); if (returnToButtonId) openButtonEditor(returnToButtonId); });
   $('#save-track-edit', modal).addEventListener('click', async () => {
-    const start = Number($('#edit-track-start', modal).value);
-    const finish = Number($('#edit-track-end', modal).value);
+    const start = Number(startInput.value);
+    const finish = Number(endInput.value);
     if (!Number.isFinite(start) || !Number.isFinite(finish) || start < 0 || finish <= start || (track.duration && finish > track.duration + .1)) return toast('Controlla i valori di inizio e fine.', 'error');
     track.title = $('#edit-track-title', modal).value.trim() || track.title;
     track.tags = $('#edit-track-tags', modal).value.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 30);
@@ -870,6 +1084,7 @@ function openTrackEditor(trackId, returnToButtonId = '') {
     if (returnToButtonId) openButtonEditor(returnToButtonId);
   });
 }
+
 async function deleteTrack(trackId) {
   const track = getTrack(trackId); if (!track) return;
   const isUsed = trackIsAssigned(trackId);
