@@ -1,4 +1,4 @@
-# CourtSide Soundboard 1.4.0
+# CourtSide Soundboard 1.5.0
 
 ## Novità di questa versione
 
@@ -9,11 +9,11 @@
 - Rimossi il comando **BLOCCA** e i widget **Output Meter** e **Live Gain**. Il volume master e i controlli di guadagno per singola traccia/pad restano disponibili.
 - L'aggiornamento conserva i dati locali e i file audio già presenti nel database del dispositivo. Non disinstallare l'app e non cancellare i dati del sito.
 
-> Alla prima apertura della 1.4.0, la migrazione viene eseguita una sola volta nel database locale. Prima dell'aggiornamento è comunque consigliato esportare un backup da **Backup / Ripristino**.
+> Alla prima apertura della 1.5.0, la migrazione viene eseguita una sola volta nel database locale. Prima dell'aggiornamento è comunque consigliato esportare un backup da **Backup / Ripristino**.
 
 ---
 
-# CourtSide Soundboard v1.4.0
+# CourtSide Soundboard v1.5.0
 
 Soundboard sportiva installabile su smartphone e tablet Android. È una Progressive Web App (PWA), non un APK nativo. L'app funziona localmente nel browser e non invia la libreria audio a un server.
 
@@ -66,7 +66,7 @@ La decodifica dei formati audio dipende dal browser/dispositivo: MP3 e WAV sono 
 
 I dati audio non vengono caricati su GitHub: sono copiati nell’archivio IndexedDB locale del dispositivo. Per i nomi duplicati è necessario selezionare la cartella che conserva i percorsi interni, non i singoli file.
 
-## Verifiche eseguite nella build v1.4.0
+## Verifiche eseguite nella build v1.5.0
 
 - Apertura dell’interfaccia e rendering di pad su viewport tablet/desktop.
 - Rendering predefinito di 21 pad su viewport smartphone e passaggio a 40.
@@ -83,15 +83,25 @@ I dati audio non vengono caricati su GitHub: sono copiati nell’archivio Indexe
 - Esporta un backup prima di cancellare i dati del browser o trasferire l'app.
 
 
-## Interfaccia v1.4.0
+## Interfaccia v1.5.0
 
 La schermata soundboard è stata ridisegnata prendendo come riferimento l'organizzazione visiva di All-Sports Soundboard Pro: intestazione compatta, comandi principali, pulsanti colorati lucidi in griglia, e widget audio sotto la barra dei controlli. I colori sono assegnati automaticamente ai pulsanti che nell'XML usavano il colore predefinito; i colori personalizzati espliciti vengono mantenuti.
 
 
-## Pulizia soundboard v1.4.0
+## Pulizia soundboard v1.5.0
 
 - La soundboard mostra solo i pad con una traccia o una playlist valida; gli slot vuoti non occupano più spazio.
 - I pad disattivati non compaiono in presentazione. Restano accessibili in modalità MODIFICA per poterli riattivare.
 - La playlist Natale viene rimossa automaticamente dal database locale, se ancora presente, insieme al suo pulsante personalizzato.
 - I file audio mancanti vengono richiesti solo quando sono necessari a un pad attivo o a una playlist ancora presente. Le tracce non utilizzate restano nella libreria e non vengono cancellate.
 - La migrazione si applica al database locale esistente: non è necessario reimportare gli XML né cancellare i dati dell'app.
+
+
+## Interfaccia 1.5.0
+
+- Navigazione riunita in un menu laterale apribile dal pulsante in alto a sinistra.
+- Nel menu sono presenti Soundboard, Libreria audio, Playlist, Preset, Coda, Plugin e widget, Note, Backup/Ripristino, Importa audio e Impostazioni.
+- La rotella Impostazioni è stata spostata nel menu.
+- La barra immediatamente sotto la testata contiene Preset, Modifica, Fade Out, Mute e Master Volume.
+- Il pulsante Importa audio è stato rimosso dalla barra della soundboard e aggiunto al menu.
+- Nessuna modifica al database locale: la build mantiene lo stesso DB_NAME e DB_VERSION, quindi non inizializza né cancella i preset e i file audio già presenti.

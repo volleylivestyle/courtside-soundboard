@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -1110,8 +1110,22 @@ function openNotesEditor() {
   const modal = openModal('Note rapide', `<div class="field"><label>APPUNTI PER LA PARTITA</label><textarea id="notes-modal-input" rows="8" placeholder="Scaletta, comunicazioni, promemoria…">${escapeHtml(state.settings.notes || '')}</textarea></div><p class="hint">Le note vengono conservate solo su questo dispositivo e sono incluse nel backup.</p>`, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button><button class="btn btn-primary" id="save-notes-modal">SALVA NOTE</button>'});
   $('#save-notes-modal', modal).addEventListener('click', async () => { state.settings.notes = $('#notes-modal-input', modal).value; $('#quick-notes').value = state.settings.notes; await persist(); closeModal(); toast('Note salvate.'); });
 }
+function setAppMenuOpen(open) {
+  const menu = $('#app-menu');
+  const backdrop = $('#menu-backdrop');
+  const toggle = $('#menu-toggle');
+  if (!menu || !backdrop || !toggle) return;
+  menu.classList.toggle('open', Boolean(open));
+  backdrop.classList.toggle('open', Boolean(open));
+  menu.setAttribute('aria-hidden', String(!open));
+  backdrop.setAttribute('aria-hidden', String(!open));
+  toggle.setAttribute('aria-expanded', String(Boolean(open)));
+  toggle.setAttribute('aria-label', open ? 'Chiudi menu' : 'Apri menu');
+}
+
 function setView(view) {
   currentView = view;
+  setAppMenuOpen(false);
   document.querySelector('#app')?.setAttribute('data-active-view', view);
   $$('.view').forEach((element) => element.classList.toggle('active', element.id === `view-${view}`));
   $$('.nav-item[data-view]').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
@@ -1120,7 +1134,6 @@ function setView(view) {
 
 function bindEvents() {
   $('#audio-file-picker').addEventListener('change', (event) => { importFiles(event.target.files); event.target.value = ''; });
-  $('#add-audio-main').addEventListener('click', () => $('#audio-file-picker').click());
   $('#add-audio-library').addEventListener('click', () => $('#audio-file-picker').click());
   $('#track-search').addEventListener('input', renderLibrary);
   $('#master-volume').addEventListener('input', (event) => {
@@ -1130,7 +1143,11 @@ function bindEvents() {
   $('#mute-toggle').addEventListener('click', () => { state.settings.muted = !state.settings.muted; updateMasterGain(); persist(); });
   $('#fade-all').addEventListener('click', fadeAll);
   $('#edit-toggle').addEventListener('click', () => { editMode = !editMode; renderBoard(); toast(editMode ? 'Modifica attiva: configura e trascina i pad.' : 'Modalità presentazione attiva.'); });
-  $('#settings-button').addEventListener('click', openSettings);
+  $('#menu-toggle').addEventListener('click', () => setAppMenuOpen(!$('#app-menu').classList.contains('open')));
+  $('#menu-close').addEventListener('click', () => setAppMenuOpen(false));
+  $('#menu-backdrop').addEventListener('click', () => setAppMenuOpen(false));
+  $('#settings-button').addEventListener('click', () => { setAppMenuOpen(false); openSettings(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') setAppMenuOpen(false); });
   $('#create-playlist').addEventListener('click', () => openPlaylistEditor());
   $('#create-preset').addEventListener('click', () => openPresetEditor());
   $('#pad-count-toggle').addEventListener('click', async () => { state.settings.compactPadView = !state.settings.compactPadView; await persist(); renderBoard(); });
@@ -1150,8 +1167,9 @@ function bindEvents() {
 
   document.addEventListener('click', async (event) => {
     const nav = event.target.closest('[data-view]');
-    if (nav) return setView(nav.dataset.view);
+    if (nav) { setAppMenuOpen(false); return setView(nav.dataset.view); }
     const action = event.target.closest('[data-action]')?.dataset.action;
+    if (action) setAppMenuOpen(false);
     if (action === 'queue') return openQueueManager();
     if (action === 'plugins') return openPluginsManager();
     if (action === 'backup') return openBackupManager();
