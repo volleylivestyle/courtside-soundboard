@@ -6,18 +6,20 @@ android {
     namespace 'it.courtside.soundboard'
     compileSdk 35
 
+    buildFeatures {
+        buildConfig true
+    }
+
     defaultConfig {
         applicationId 'it.courtside.soundboard'
         minSdk 29
         targetSdk 34
-        versionCode 102
-        versionName '1.0.2'
+        versionCode 104
+        versionName '1.0.4'
     }
 
     signingConfigs {
         debug {
-            // Fixed development key so APK updates from future GitHub Actions runs
-            // have the same signature on this personal sideload build.
             storeFile file('courtside-debug.keystore')
             storeType 'PKCS12'
             storePassword 'android'
