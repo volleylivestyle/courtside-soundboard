@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -65,7 +65,6 @@ function freshState() {
       masterVolume: 100, muted: false, defaultFade: 1.8, stopFade: 0.65,
       preventReclick: true, reclickDelay: 850, notes: '',
       buttonTransparency: 100, pluginTransparency: 100,
-      compactPadView: (window.innerWidth || 1024) <= 520,
       plugins: {meter: false, browser: false, notes: true, image: false, gain: false},
       migrations: {},
       browserUrl: 'https://www.fivb.com/', customImage: '',
@@ -535,12 +534,8 @@ function renderBoard() {
     const hasPlaylist = Boolean(playlist && (playlist.trackIds || []).length);
     return (hasTrack || hasPlaylist) && (button.enabled !== false || editMode);
   });
-  const compactEligibleButtons = configuredButtons.filter((button) => button.custom || (button.slot || 0) <= 21);
-  const hasCompactAlternative = compactEligibleButtons.length !== configuredButtons.length;
-  const visibleButtons = state.settings.compactPadView ? compactEligibleButtons : configuredButtons;
+  const visibleButtons = configuredButtons;
   $('#button-count').textContent = String(configuredButtons.filter((button) => button.enabled !== false).length);
-  $('#pad-count-toggle').textContent = state.settings.compactPadView ? 'Mostra tutti i pad' : 'Vista compatta';
-  $('#pad-count-toggle').classList.toggle('hidden', !hasCompactAlternative);
   const emptyBoardHint = !visibleButtons.length && !editMode
     ? '<div class="empty-board-prompt">PRESET VUOTO · ATTIVA MODIFICA PER AGGIUNGERE I PAD</div>'
     : '';
@@ -1238,7 +1233,6 @@ async function importAllSportsConfig(file) {
     for (const track of (state.tracks || [])) if (track.audioKey) await dbDelete('audio', track.audioKey);
     state = clone(pack.state);
     state.settings ||= freshState().settings;
-    state.settings.compactPadView = (window.innerWidth || 1024) <= 520;
     state.queue = [];
     state.tracks.forEach((track) => { track.missing = true; track.size = 0; track.duration = 0; delete track._buffer; });
     if (!state.presets.some((preset) => preset.id === state.activePresetId)) state.activePresetId = state.presets[0].id;
@@ -1310,7 +1304,6 @@ function bindEvents() {
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') setAppMenuOpen(false); });
   $('#create-playlist').addEventListener('click', () => openPlaylistEditor());
   $('#create-preset').addEventListener('click', () => openPresetEditor());
-  $('#pad-count-toggle').addEventListener('click', async () => { state.settings.compactPadView = !state.settings.compactPadView; await persist(); renderBoard(); });
   $('#clear-tracking').addEventListener('click', async () => {
     allButtons().forEach((button) => { button.usedCount = 0; button.lastUsed = null; }); await persist(); renderBoard();
   });

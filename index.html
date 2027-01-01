@@ -23,6 +23,23 @@
           </div>
         </div>
       </div>
+      <div class="control-deck header-control-deck" aria-label="Comandi audio principali">
+        <div class="preset-switcher" aria-label="Selettore preset">
+          <span class="preset-label">PRESET</span>
+          <button id="prev-preset" class="square-btn" title="Preset precedente" aria-label="Preset precedente">‹</button>
+          <select id="preset-select" aria-label="Seleziona preset"></select>
+          <button id="next-preset" class="square-btn" title="Preset successivo" aria-label="Preset successivo">›</button>
+        </div>
+        <div class="control-group">
+          <button id="edit-toggle" class="control-btn"><span class="control-icon">✎</span><span>MODIFICA</span></button>
+          <button id="fade-all" class="control-btn fade-control"><span class="control-icon">◒</span><span>FADE OUT</span></button>
+          <button id="mute-toggle" class="control-btn"><span class="control-icon">◖</span><span id="mute-label">MUTE</span></button>
+        </div>
+        <div class="master-control">
+          <div class="master-heading"><span>MASTER VOLUME</span><strong id="master-volume-value">100%</strong></div>
+          <input id="master-volume" class="range range-master" type="range" min="0" max="100" value="100" aria-label="Volume generale">
+        </div>
+      </div>
       <div class="topbar-actions">
         <div class="system-status"><span class="status-dot"></span><span id="connection-label">OFFLINE READY</span></div>
         <button id="install-button" class="btn btn-quiet hidden" type="button">INSTALLA APP</button>
@@ -59,35 +76,18 @@
           <div class="storage-bar"><span id="storage-bar-fill"></span></div>
           <div class="storage-note" id="storage-note">I file restano sul dispositivo</div>
         </div>
-        <div class="version-note">COURTSIDE AUDIO <span>v1.7.0</span></div>
+        <div class="version-note">COURTSIDE AUDIO <span>v1.8.0</span></div>
       </div>
     </aside>
 
     <div class="app-layout">
       <main class="main-content">
         <section id="view-board" class="view active">
-          <div class="control-deck">
-            <div class="preset-switcher" aria-label="Selettore preset">
-              <span class="preset-label">PRESET</span>
-              <button id="prev-preset" class="square-btn" title="Preset precedente" aria-label="Preset precedente">‹</button>
-              <select id="preset-select" aria-label="Seleziona preset"></select>
-              <button id="next-preset" class="square-btn" title="Preset successivo" aria-label="Preset successivo">›</button>
-            </div>
-            <div class="control-group">
-              <button id="edit-toggle" class="control-btn"><span class="control-icon">✎</span><span>MODIFICA</span></button>
-              <button id="fade-all" class="control-btn fade-control"><span class="control-icon">◒</span><span>FADE OUT</span></button>
-              <button id="mute-toggle" class="control-btn"><span class="control-icon">◖</span><span id="mute-label">MUTE</span></button>
-            </div>
-            <div class="master-control">
-              <div class="master-heading"><span>MASTER VOLUME</span><strong id="master-volume-value">100%</strong></div>
-              <input id="master-volume" class="range range-master" type="range" min="0" max="100" value="100" aria-label="Volume generale">
-            </div>
-          </div>
           <div class="board-widgets"><div id="plugin-stack"></div></div>
 
           <div class="board-toolbar">
             <div class="board-legend board-legend-empty" aria-hidden="true"></div>
-            <div class="board-toolbar-right"><span id="active-playbacks">0 audio attivi</span><button id="pad-count-toggle" class="text-btn">Mostra 21 pad</button><button id="clear-tracking" class="text-btn">Azzera utilizzi</button></div>
+            <div class="board-toolbar-right"><span id="active-playbacks">0 audio attivi</span><button id="clear-tracking" class="text-btn">Azzera utilizzi</button></div>
           </div>
           <div id="soundboard-grid" class="soundboard-grid" aria-live="polite"></div>
           <div class="board-footer"><span>PRESSIONE PROLUNGATA: PAUSA / RIPRENDI</span><span id="board-hint">40 PAD STANDARD · MODALITÀ PRESENTAZIONE</span></div>

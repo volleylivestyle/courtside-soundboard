@@ -13,7 +13,7 @@
 
 ---
 
-# CourtSide Soundboard v1.7.0
+# CourtSide Soundboard v1.8.0
 
 Soundboard sportiva installabile su smartphone e tablet Android. È una Progressive Web App (PWA), non un APK nativo. L'app funziona localmente nel browser e non invia la libreria audio a un server.
 
@@ -66,7 +66,7 @@ La decodifica dei formati audio dipende dal browser/dispositivo: MP3 e WAV sono 
 
 I dati audio non vengono caricati su GitHub: sono copiati nell’archivio IndexedDB locale del dispositivo. Per i nomi duplicati è necessario selezionare la cartella che conserva i percorsi interni, non i singoli file.
 
-## Verifiche eseguite nella build v1.7.0
+## Verifiche eseguite nella build v1.8.0
 
 - Controllo sintattico JavaScript su `app.js` e `sw.js` (`node --check`).
 - Test automatico della logica di riordino: spostamento all'interno del gruppo brani, all'interno del gruppo LIST e rilascio sul gruppo opposto con mantenimento dell'ordine brani-prima/playlist-in-fondo.
@@ -84,12 +84,12 @@ I dati audio non vengono caricati su GitHub: sono copiati nell’archivio Indexe
 - Esporta un backup prima di cancellare i dati del browser o trasferire l'app.
 
 
-## Interfaccia v1.7.0
+## Interfaccia v1.8.0
 
 La schermata soundboard è stata ridisegnata prendendo come riferimento l'organizzazione visiva di All-Sports Soundboard Pro: intestazione compatta, comandi principali, pulsanti colorati lucidi in griglia, e widget audio sotto la barra dei controlli. I colori sono assegnati automaticamente ai pulsanti che nell'XML usavano il colore predefinito; i colori personalizzati espliciti vengono mantenuti.
 
 
-## Pulizia soundboard v1.7.0
+## Pulizia soundboard v1.8.0
 
 - La soundboard mostra solo i pad con una traccia o una playlist valida; gli slot vuoti non occupano più spazio.
 - I pad disattivati non compaiono in presentazione. Restano accessibili in modalità MODIFICA per poterli riattivare.
@@ -126,7 +126,7 @@ La schermata soundboard è stata ridisegnata prendendo come riferimento l'organi
 Le opzioni sono state allineate alla guida pubblica All-Sports: configurazione tasto con nome, scelta di file audio/playlist, abilitazione, tracking, fade-out su stop manuale, colore bordo e menu edit-mode; le funzioni documentate comprendono inoltre modifica, copia/spostamento ed eliminazione dei tasti. CourtSide mantiene un'implementazione originale e locale.
 
 
-## Novità 1.7.0 — spostamento dei tasti con pressione prolungata
+## Novità 1.8.0 — spostamento dei tasti con pressione prolungata
 
 - In modalità presentazione, un tocco breve continua ad avviare/arrestare il tasto.
 - Per spostare un tasto non è necessario attivare MODIFICA: tienilo premuto per circa 0,8 secondi finché compare il bordo di evidenziazione, poi trascinalo sopra il tasto di destinazione e rilascia.
@@ -145,3 +145,11 @@ Riferimenti pubblici:
 - Guida pulsanti (Edit Mode): https://allsportssoundboard.com/help_old/buttons/using-a-button-edit-mode/
 - Configurazione tasto: https://allsportssoundboard.com/help_old/buttons/setting-up-a-button/
 - Elenco funzioni: https://allsportssoundboard.com/features/
+
+
+## Aggiornamento 1.8.0
+- Rimossa la funzione e il pulsante di cambio vista/numero pad: vengono mostrati tutti i pulsanti configurati.
+- Spostata l'intera barra operativa (Preset, Modifica, Fade Out, Mute e Master Volume) nell'intestazione superiore.
+- Menu laterale confermato come elenco verticale a una voce per riga.
+- Soundboard con griglia a sei colonne su tablet e pad leggermente più alti; layout compatto dedicato agli smartphone.
+- Aggiornata la cache offline per forzare l'installazione della nuova interfaccia.
