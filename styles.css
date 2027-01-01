@@ -286,3 +286,16 @@ html,body{background:#242a2f;color:#f5f6f7}
   #app[data-active-view="board"] .pad-source{font-size:8px}
   .main-content{padding:14px 10px 24px}
 }
+
+
+/* CourtSide 1.9.0 — red playback border and removal of pad counters. */
+#app[data-active-view="board"] .sound-pad.playing{
+  border:4px solid #f21f32!important;
+  border-color:#f21f32!important;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.58),0 0 0 2px rgba(242,31,50,.34),0 0 17px rgba(242,31,50,.42)!important;
+}
+#app[data-active-view="board"] .sound-pad.playing:before{width:4px;background:#f21f32!important}
+#app[data-active-view="board"] .sound-pad.playing .pad-play{background:rgba(242,31,50,.18)!important;color:#8f0715!important;border-color:rgba(143,7,21,.45)!important}
+#app[data-active-view="board"] .sound-pad.playing .pad-state{color:#8f0715!important;background:rgba(255,255,255,.78)!important}
+#app[data-active-view="board"] .sound-pad.tracked:not(.playing){border-color:var(--pad-border)!important;filter:none!important}
+.pad-index,.pad-uses{display:none!important}

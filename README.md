@@ -1,21 +1,27 @@
-# CourtSide Soundboard 1.6.0
+# CourtSide Soundboard 1.9.0
 
 ## Novità di questa versione
 
-- I pad configurati del vecchio preset **Volley** vengono trasferiti automaticamente in **Principale**; il preset Volley viene rimosso.
-- Viene creato il preset **Buon Compleanno**, vuoto, senza pad preimpostati.
-- I nuovi preset creati dall'utente partono vuoti: i pad si aggiungono da **MODIFICA → NUOVO PAD**.
-- Il selettore **PRESET** resta disponibile nella barra dei comandi; il titolo separato del preset viene rimosso per recuperare spazio verticale.
-- Rimossi il comando **BLOCCA** e i widget **Output Meter** e **Live Gain**. Il volume master e i controlli di guadagno per singola traccia/pad restano disponibili.
-- L'aggiornamento conserva i dati locali e i file audio già presenti nel database del dispositivo. Non disinstallare l'app e non cancellare i dati del sito.
+- I file audio singoli con durata **superiore a 30 minuti** vengono presentati come pad **LIST** e collocati in fondo alla soundboard insieme alle playlist. Restano file audio singoli: non vengono convertiti né duplicati.
+- Rimossi il numero progressivo e il contatore di utilizzo dai pad, il totale dei pad nel menu, il riepilogo numerico degli audio attivi e il comando di azzeramento utilizzi dalla soundboard.
+- Il pad in riproduzione è evidenziato da un bordo rosso spesso; quando la riproduzione termina, torna il bordo normale del gruppo BRANO o LIST.
+- La logica di ordinamento e trascinamento tratta i file oltre 30 minuti come elementi del gruppo LIST.
+- La versione mantiene lo stesso database locale e aggiorna la cache PWA. Non disinstallare l'app e non cancellare i dati del sito.
 
-> Alla prima apertura della 1.5.0, la migrazione viene eseguita una sola volta nel database locale. Prima dell'aggiornamento è comunque consigliato esportare un backup da **Backup / Ripristino**.
-
+Prima dell'aggiornamento è comunque consigliato esportare un backup da **Backup / Ripristino**.
 ---
 
-# CourtSide Soundboard v1.8.0
+# CourtSide Soundboard v1.9.0
 
 Soundboard sportiva installabile su smartphone e tablet Android. È una Progressive Web App (PWA), non un APK nativo. L'app funziona localmente nel browser e non invia la libreria audio a un server.
+
+## Novità della versione 1.9.0
+
+- Un file audio singolo con durata **superiore a 30 minuti** viene trattato visivamente e nell'ordinamento come un pad di tipo **LIST**: compare insieme alle playlist, in fondo alla soundboard. Il file resta una singola traccia audio e non viene trasformato in una playlist multi-traccia.
+- Rimossi dalla soundboard il numero progressivo dei pad, il contatore degli utilizzi e il contatore del totale pad; rimossi anche il riepilogo degli audio attivi e il comando di azzeramento utilizzi dalla barra della soundboard.
+- Durante la riproduzione, il pad attivo è evidenziato da un bordo rosso spesso.
+- L'ordinamento mantiene prima i pad BRANO e poi i pad LIST, includendo automaticamente gli audio singoli oltre 30 minuti.
+- Aggiornata la cache PWA per forzare il caricamento dei file della nuova versione.
 
 ## Funzioni incluse
 
@@ -27,7 +33,7 @@ Soundboard sportiva installabile su smartphone e tablet Android. È una Progress
 - Volume master, mute interno all'app e guadagno individuale delle tracce.
 - Taglio inizio/fine, fade-in/fade-out e ricerca per nome/tag.
 - Playlist fino a 500 tracce, con shuffle e ripetizione/continuità.
-- Coda di riproduzione, monitoraggio dei pad utilizzati e reset statistiche.
+- Coda di riproduzione; i contatori di utilizzo non sono mostrati nella soundboard.
 - Preset multipli, clonazione, titolo/colore personalizzati e logo.
 - Widget opzionali: mini web view, note e immagine personalizzata. L’interfaccia principale mantiene il controllo volume master.
 - Indicatore rete/batteria quando supportato; non è presente il comando di blocco touch.
@@ -66,7 +72,7 @@ La decodifica dei formati audio dipende dal browser/dispositivo: MP3 e WAV sono 
 
 I dati audio non vengono caricati su GitHub: sono copiati nell’archivio IndexedDB locale del dispositivo. Per i nomi duplicati è necessario selezionare la cartella che conserva i percorsi interni, non i singoli file.
 
-## Verifiche eseguite nella build v1.8.0
+## Verifiche eseguite nella build v1.9.0
 
 - Controllo sintattico JavaScript su `app.js` e `sw.js` (`node --check`).
 - Test automatico della logica di riordino: spostamento all'interno del gruppo brani, all'interno del gruppo LIST e rilascio sul gruppo opposto con mantenimento dell'ordine brani-prima/playlist-in-fondo.
@@ -153,3 +159,10 @@ Riferimenti pubblici:
 - Menu laterale confermato come elenco verticale a una voce per riga.
 - Soundboard con griglia a sei colonne su tablet e pad leggermente più alti; layout compatto dedicato agli smartphone.
 - Aggiornata la cache offline per forzare l'installazione della nuova interfaccia.
+
+### Test rapido v1.9.0
+
+- Associa a un pad un file audio di 31 minuti: deve apparire con etichetta LIST ed essere ordinato dopo i pad BRANO e insieme alle playlist.
+- Associa un file audio di 30 minuti esatti: resta un pad BRANO.
+- Avvia un pad: il suo bordo diventa rosso e più spesso; fermalo e verifica che il bordo ritorni al colore normale.
+- Verifica che la numerazione dei pad e i contatori/indicatori di utilizzo non siano più visualizzati.

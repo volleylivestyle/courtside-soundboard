@@ -1,11 +1,12 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.9.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
 const MAX_PLAYLIST_TRACKS = 500;
+const LONG_AUDIO_LIST_THRESHOLD_SECONDS = 30 * 60;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -111,12 +112,21 @@ function allButtons() { return activePreset()?.buttons || []; }
 function getTrack(id) { return state.tracks.find((track) => track.id === id); }
 function getPlaylist(id) { return state.playlists.find((playlist) => playlist.id === id); }
 function getButton(id) { return activePreset()?.buttons.find((button) => button.id === id) || state.presets.flatMap((preset) => preset.buttons || []).find((button) => button.id === id) || tempButtons.get(id); }
+// A single audio file longer than 30 minutes is shown and ordered in the LIST group.
+// The underlying source remains a single file, so playback and editing stay intact.
+function isListLikePad(button) {
+  if (!button) return false;
+  if (button.sourceType === 'playlist') return true;
+  if (button.sourceType !== 'track') return false;
+  const track = getTrack(button.sourceId);
+  return Number(track?.duration || 0) > LONG_AUDIO_LIST_THRESHOLD_SECONDS;
+}
 function sortPresetButtonsByType(preset) {
   if (!preset || !Array.isArray(preset.buttons)) return false;
   const before = preset.buttons;
   const ordered = [
-    ...before.filter((button) => button.sourceType !== 'playlist'),
-    ...before.filter((button) => button.sourceType === 'playlist')
+    ...before.filter((button) => !isListLikePad(button)),
+    ...before.filter((button) => isListLikePad(button))
   ];
   const changed = ordered.some((button, index) => button.id !== before[index]?.id);
   if (changed) preset.buttons = ordered;
@@ -130,11 +140,11 @@ async function reorderPadByLongPress(sourceId, targetId, targetAfter = false) {
   if (!source || !target) return false;
 
   // Keep the two permanent groups: individual tracks first, LIST buttons last.
-  const tracks = preset.buttons.filter((button) => button.sourceType !== 'playlist');
-  const lists = preset.buttons.filter((button) => button.sourceType === 'playlist');
-  const isList = source.sourceType === 'playlist';
+  const tracks = preset.buttons.filter((button) => !isListLikePad(button));
+  const lists = preset.buttons.filter((button) => isListLikePad(button));
+  const isList = isListLikePad(source);
   const group = isList ? lists : tracks;
-  const targetIsList = target.sourceType === 'playlist';
+  const targetIsList = isListLikePad(target);
   const from = group.findIndex((button) => button.id === sourceId);
   if (from < 0) return false;
 
@@ -180,7 +190,6 @@ function applyButtonEditorForm(button, modal) {
   button.gain = Math.max(0, Math.min(2, Number($('#edit-pad-gain', modal)?.value ?? 100) / 100));
   button.stopFade = Math.max(0, Number($('#edit-pad-stop-fade', modal).value) || 0);
   button.enabled = $('#edit-pad-enabled', modal).checked;
-  button.tracked = $('#edit-pad-tracked', modal).checked;
   button.repeat = $('#edit-pad-repeat', modal).checked;
   button.shuffle = $('#edit-pad-shuffle', modal).checked;
   button.continuous = $('#edit-pad-continuous', modal).checked;
@@ -290,8 +299,18 @@ async function getDecodedTrack(trackId) {
   const ctx = initAudio();
   const bytes = await blob.arrayBuffer();
   const buffer = await ctx.decodeAudioData(bytes.slice(0));
+  const wasListLike = Number(track.duration || 0) > LONG_AUDIO_LIST_THRESHOLD_SECONDS;
   track.duration = buffer.duration;
   Object.defineProperty(track, '_buffer', {value: buffer, configurable: true, writable: true, enumerable: false});
+  const isListLike = Number(track.duration || 0) > LONG_AUDIO_LIST_THRESHOLD_SECONDS;
+  if (wasListLike !== isListLike) {
+    let reordered = false;
+    state.presets.forEach((preset) => { if (sortPresetButtonsByType(preset)) reordered = true; });
+    if (reordered) {
+      await persist();
+      if (currentView === 'board') renderBoard();
+    }
+  }
   return buffer;
 }
 async function resumeAudioContext() {
@@ -352,11 +371,6 @@ async function startButton(buttonId) {
       if (button.shuffle || playlist.shuffle) shuffleArray(channel.trackIds);
     }
     players.set(buttonId, channel);
-    if (button.tracked) {
-      button.usedCount = (button.usedCount || 0) + 1;
-      button.lastUsed = new Date().toISOString();
-      await persist();
-    }
     requestWakeLock();
     renderAll();
     await playChannelTrack(channel, channel.trackIds[0], 0, false);
@@ -535,7 +549,6 @@ function renderBoard() {
     return (hasTrack || hasPlaylist) && (button.enabled !== false || editMode);
   });
   const visibleButtons = configuredButtons;
-  $('#button-count').textContent = String(configuredButtons.filter((button) => button.enabled !== false).length);
   const emptyBoardHint = !visibleButtons.length && !editMode
     ? '<div class="empty-board-prompt">PRESET VUOTO · ATTIVA MODIFICA PER AGGIUNGERE I PAD</div>'
     : '';
@@ -543,8 +556,10 @@ function renderBoard() {
     const channel = players.get(button.id);
     const track = button.sourceType === 'track' ? getTrack(button.sourceId) : null;
     const playlist = button.sourceType === 'playlist' ? getPlaylist(button.sourceId) : null;
-    const title = button.label || (track?.title || playlist?.name || `PAD ${String(button.slot || index + 1).padStart(2, '0')}`);
-    const sourceLabel = track?.title || (playlist ? `${playlist.trackIds.length} TRACCE` : 'CONFIGURA AUDIO');
+    const listLike = isListLikePad(button);
+    const longAudio = Boolean(track && listLike && Number(track.duration || 0) > LONG_AUDIO_LIST_THRESHOLD_SECONDS);
+    const title = button.label || (track?.title || playlist?.name || 'PAD');
+    const sourceLabel = longAudio ? `AUDIO LUNGO · ${formatTime(track.duration)}` : (track?.title || (playlist ? `${playlist.trackIds.length} TRACCE` : 'CONFIGURA AUDIO'));
     const playing = Boolean(channel && !channel.paused);
     const disabled = button.enabled === false;
     const defaultPalette = ['#b8e63f','#f4df38','#4d9bea','#53d96b','#f2a83b','#50cbd5','#a7df42','#e45f73','#75b9f1','#b9e34a','#f0d54e','#70d66b'];
@@ -552,15 +567,15 @@ function renderBoard() {
     const usesDefaultTheme = !button.borderColor || ['#405a73','#405A73','#182838','#000000','#000'].includes(rawBorder);
     const border = usesDefaultTheme ? defaultPalette[((Math.max(1, Number(button.slot || index + 1)) - 1) % defaultPalette.length)] : rawBorder;
     const alpha = (state.settings.buttonTransparency ?? 100) / 100;
-    const classes = ['sound-pad', button.sourceType === 'playlist' ? 'playlist-pad' : (button.sourceType === 'track' ? 'track-pad' : 'unassigned-pad'), playing ? 'playing' : '', button.usedCount ? 'tracked' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : '', disabled ? 'disabled-pad' : ''].filter(Boolean).join(' ');
-    const sourceState = disabled ? 'DISATTIVATO' : (track?.missing ? 'FILE DA COLLEGARE' : (playlist ? 'PLAYLIST' : 'AUDIO TRACK'));
+    const classes = ['sound-pad', listLike ? 'playlist-pad' : (track ? 'track-pad' : 'unassigned-pad'), playing ? 'playing' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : '', disabled ? 'disabled-pad' : ''].filter(Boolean).join(' ');
+    const sourceState = disabled ? 'DISATTIVATO' : (track?.missing ? 'FILE DA COLLEGARE' : (listLike ? 'LIST' : 'AUDIO TRACK'));
     return `<div class="${classes}" role="button" tabindex="0" data-pad-id="${button.id}" draggable="${editMode}" style="--pad-border:${hexToRgba(border,alpha)};--pad-bg:${hexToRgba(border,Math.min(.92, .76 * alpha))}" aria-label="${escapeHtml(title)}">
-      <div class="pad-top"><span class="pad-index">${String(button.slot || index + 1).padStart(2, '0')}</span>${button.tracked && button.usedCount ? `<span class="pad-uses">${button.usedCount}× USED</span>` : ''}${playing ? '<span class="pad-state">PLAYING</span>' : (disabled ? '<span class="pad-state">DISABLED</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : ''))}</div>
+      <div class="pad-top">${playing ? '<span class="pad-state">PLAYING</span>' : (disabled ? '<span class="pad-state">DISABLED</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : ''))}</div>
       ${editMode ? `<button type="button" class="pad-menu" data-pad-menu="${button.id}" aria-label="Modifica pad">⋮</button>` : ''}
       <div><div class="pad-name">${escapeHtml(title)}</div><div class="pad-source">${escapeHtml(sourceLabel)}</div></div>
-      <div class="pad-bottom"><span class="pad-type">${playlist ? 'LIST' : (track ? 'BRANO' : sourceState)}</span><span class="pad-play">${playing ? 'Ⅱ' : (channel?.paused ? '▶' : '▶')}</span></div>
+      <div class="pad-bottom"><span class="pad-type">${listLike ? 'LIST' : (track ? 'BRANO' : sourceState)}</span><span class="pad-play">${playing ? 'Ⅱ' : (channel?.paused ? '▶' : '▶')}</span></div>
     </div>`;
-  }).join('') + (editMode ? `<button class="sound-pad empty" type="button" data-add-custom-pad><div class="pad-top"><span class="pad-index">＋</span></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi pulsante personalizzato</div></div><div class="pad-bottom"><span class="pad-type">CUSTOM</span><span class="pad-play">＋</span></div></button>` : '');
+  }).join('') + (editMode ? `<button class="sound-pad empty" type="button" data-add-custom-pad><div class="pad-top"></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi pulsante personalizzato</div></div><div class="pad-bottom"><span class="pad-type">CUSTOM</span><span class="pad-play">＋</span></div></button>` : '');
   $('#edit-toggle').classList.toggle('fade-control', editMode);
   $('#edit-toggle').innerHTML = `<span class="control-icon">${editMode ? '✓' : '✎'}</span><span>${editMode ? 'FINE MODIFICA' : 'MODIFICA'}</span>`;
   const disabledCount = configuredButtons.filter((button) => button.enabled === false).length;
@@ -612,7 +627,6 @@ function renderPresets() {
 }
 function renderNowPlaying() {
   const list = [...players.values()];
-  $('#active-playbacks').textContent = `${list.length} audio attiv${list.length === 1 ? 'o' : 'i'}`;
   $('#now-playing-list').innerHTML = list.length ? list.map((channel) => {
     const track = getTrack(channel.currentTrackId);
     return `<div class="now-item"><div class="now-art">♫</div><div class="now-copy"><div class="now-name">${escapeHtml(track?.title || channel.buttonLabel)}</div><div class="now-meta">${escapeHtml(channel.buttonLabel)} · ${channel.paused ? 'IN PAUSA' : 'IN RIPRODUZIONE'}</div></div><div class="now-actions"><button class="mini-action" data-player-pause="${channel.buttonId}" title="Pausa / Riprendi">${channel.paused ? '▶' : 'Ⅱ'}</button><button class="mini-action" data-player-stop="${channel.buttonId}" title="Stop">■</button></div></div>`;
@@ -799,7 +813,6 @@ function openButtonEditor(buttonId) {
     <div class="modal-subhead">COMPORTAMENTO DEL TASTO</div>
     <div class="check-grid">
       <label class="check-line"><input type="checkbox" id="edit-pad-enabled" ${button.enabled !== false ? 'checked' : ''}> Tasto attivo</label>
-      <label class="check-line"><input type="checkbox" id="edit-pad-tracked" ${button.tracked ? 'checked' : ''}> Traccia utilizzo</label>
       <label class="check-line"><input type="checkbox" id="edit-pad-repeat" ${button.repeat ? 'checked' : ''}> Ripeti / loop</label>
       <label class="check-line"><input type="checkbox" id="edit-pad-shuffle" ${button.shuffle ? 'checked' : ''}> Riproduzione casuale</label>
       <label class="check-line"><input type="checkbox" id="edit-pad-continuous" ${button.continuous ? 'checked' : ''}> Continua playlist</label>
@@ -1304,9 +1317,6 @@ function bindEvents() {
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') setAppMenuOpen(false); });
   $('#create-playlist').addEventListener('click', () => openPlaylistEditor());
   $('#create-preset').addEventListener('click', () => openPresetEditor());
-  $('#clear-tracking').addEventListener('click', async () => {
-    allButtons().forEach((button) => { button.usedCount = 0; button.lastUsed = null; }); await persist(); renderBoard();
-  });
   $('#clear-queue').addEventListener('click', async () => { state.queue = []; await persist(); renderNowPlaying(); });
   $('#quick-notes').value = state?.settings?.notes || '';
   $('#quick-notes').addEventListener('input', () => { state.settings.notes = $('#quick-notes').value; persist(); });
