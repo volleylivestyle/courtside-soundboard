@@ -444,3 +444,52 @@ html,body{background:#242a2f;color:#f5f6f7}
 #app[data-active-view="board"] .pad-group-grid{
   margin:0!important;
 }
+
+
+/* CourtSide 2.2.0 — menu labels and touch targets enlarged for tablet use. */
+.app-menu{
+  width:min(350px,90vw)!important;
+}
+.app-menu .menu-heading .section-eyebrow,
+.app-menu .sidebar-section .section-eyebrow{
+  font-size:10px!important;
+  letter-spacing:1.05px!important;
+}
+.app-menu .menu-heading strong{
+  font-size:13px!important;
+}
+.app-menu .nav-item{
+  height:47px!important;
+  min-height:47px!important;
+  flex:0 0 47px!important;
+  padding:0 13px!important;
+  gap:12px!important;
+  font-size:13px!important;
+  line-height:1.2!important;
+  font-weight:750!important;
+}
+.app-menu .nav-icon{
+  width:24px!important;
+  min-width:24px!important;
+  font-size:20px!important;
+  line-height:1!important;
+}
+.app-menu .nav-count{
+  font-size:11px!important;
+  padding:4px 8px!important;
+}
+.app-menu .menu-close{
+  width:34px!important;
+  height:34px!important;
+  font-size:25px!important;
+}
+@media(max-width:560px){
+  .app-menu{width:min(340px,92vw)!important}
+  .app-menu .nav-item{
+    height:46px!important;
+    min-height:46px!important;
+    flex-basis:46px!important;
+    font-size:13px!important;
+  }
+  .app-menu .nav-icon{font-size:19px!important}
+}

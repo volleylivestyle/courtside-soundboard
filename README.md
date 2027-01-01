@@ -1,4 +1,4 @@
-# CourtSide Soundboard 2.1.0
+# CourtSide Soundboard 2.2.0
 
 ## Novità di questa versione
 
@@ -195,3 +195,24 @@ Riferimenti pubblici:
 ### Nota sulla modalità fullscreen Android
 
 La proprietà `display` del manifest è impostata su `fullscreen`, con `display_override` che preferisce `fullscreen` e ricade su `standalone` solo quando non supportato. La barra di sistema può essere nuovamente mostrata temporaneamente con un gesto dal bordo superiore, secondo il comportamento del dispositivo Android. Se l'icona installata non recepisce immediatamente il nuovo display mode, chiudi completamente l'app, aprila quando il browser ha aggiornato il manifest e riprova. Non cancellare i dati del sito.
+
+
+## Novità della versione 2.2.0
+
+- Ingranditi i testi delle voci del menu verticale (13 px) e le relative aree touch (46–47 px).
+- Allargato leggermente il menu per rendere leggibili le voci più lunghe.
+- Aggiornata la cache del service worker a `courtside-soundboard-v14`.
+- Aggiornata la versione applicativa a 2.2.0 senza cambiare `DB_NAME` o `DB_VERSION`: preset, playlist e file audio locali non vengono azzerati.
+- Il manifest continua a richiedere `display: fullscreen` su Android. Questo parametro era già presente nella 2.1.0: se la barra di stato resta visibile, normalmente il WebAPK installato non ha ancora recepito l'aggiornamento del manifest.
+
+### Forzare l'aggiornamento della modalità fullscreen su Chrome Android
+
+1. Collega il tablet al Wi-Fi e, preferibilmente, all'alimentazione.
+2. Chiudi CourtSide dalla schermata delle app recenti.
+3. In Android apri Impostazioni → App → CourtSide → **Arresto forzato**.
+4. Apri Chrome e digita `about://webapks` nella barra degli indirizzi.
+5. Trova CourtSide e premi **Update/Aggiorna**.
+6. Avvia CourtSide, poi chiudila nuovamente e forza l'arresto come al punto 3.
+7. Riaprila dalla sua icona. In modalità `fullscreen` Android nasconde la barra di stato e quella di navigazione; un gesto dal bordo può mostrarle temporaneamente.
+
+Non disinstallare l'app e non cancellare i dati del sito: la modalità di visualizzazione è gestita dal WebAPK, mentre i dati applicativi restano nello stesso database locale.
