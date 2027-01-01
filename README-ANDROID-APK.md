@@ -1,6 +1,6 @@
-# CourtSide Android APK — progetto 1.0.6
+# CourtSide Android APK — progetto 1.0.7
 
-Questo progetto compila una vera app Android WebView immersiva per CourtSide. Il contenuto web incluso nell'APK è la versione 2.4.3.
+Questo progetto compila una vera app Android WebView immersiva per CourtSide. Il contenuto web incluso nell'APK è la versione 2.4.4.
 
 ## Build GitHub Actions
 
@@ -12,6 +12,6 @@ Questo progetto compila una vera app Android WebView immersiva per CourtSide. Il
 
 Installare l'APK senza rimuovere la vecchia PWA. Aprire la nuova app, quindi usare Backup / Ripristino per importare il backup ZIP esportato dalla versione web. Conservare il backup originale fino alla verifica di tutti i preset e i brani.
 
-## Posizionamento tasti 2.4.3
+## Posizionamento tasti 2.4.4
 
 I tasti memorizzano una posizione fissa per cella. Trascinando su una cella libera si sposta soltanto il tasto trascinato; trascinando su un altro tasto si scambiano solo le due posizioni. Le celle aggiuntive di destinazione vengono mostrate durante la pressione prolungata.

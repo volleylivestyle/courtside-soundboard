@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '2.4.3';
+const APP_VERSION = '2.4.4';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -44,6 +44,8 @@ let activeTrackFilter = 'all';
 let currentView = 'board';
 let audioUrls = new Map();
 let activeModalCleanup = null;
+// Channels currently being faded by the global FADE OUT command.
+let fadeAllPending = new Set();
 
 function defaultButton(slot) {
   return {
@@ -534,8 +536,18 @@ async function advanceChannel(channel) {
   }
   finishChannel(channel);
 }
+function setFadeAllIndicator(active) {
+  const button = $('#fade-all');
+  if (!button) return;
+  button.classList.toggle('fade-all-active', Boolean(active));
+  button.setAttribute('aria-pressed', String(Boolean(active)));
+}
 function finishChannel(channel) {
   players.delete(channel.buttonId);
+  if (fadeAllPending.has(channel)) {
+    fadeAllPending.delete(channel);
+    if (!fadeAllPending.size) setFadeAllIndicator(false);
+  }
   if (tempButtons.has(channel.buttonId)) tempButtons.delete(channel.buttonId);
   renderAll();
   releaseWakeLockIfIdle();
@@ -586,8 +598,17 @@ async function resumeChannel(channel) {
 }
 function fadeAll() {
   const fade = Math.max(.1, Number(state.settings.defaultFade) || 1.8);
-  [...players.values()].forEach((channel) => stopChannel(channel, fade));
-  toast(`Dissolvenza in uscita · ${fade.toFixed(1)} s`);
+  const channels = [...players.values()];
+  // Only channels that currently have a live audio source produce a fade.
+  // Paused channels are stopped immediately and do not keep the button blinking.
+  fadeAllPending = new Set(channels.filter((channel) => channel.source && channel.gainNode && !channel.paused));
+  setFadeAllIndicator(fadeAllPending.size > 0);
+  channels.forEach((channel) => stopChannel(channel, fade));
+  if (fadeAllPending.size) {
+    toast(`Dissolvenza in uscita attiva · ${fade.toFixed(1)} s`);
+  } else {
+    toast(channels.length ? 'Riproduzioni in pausa interrotte.' : 'Nessun brano in riproduzione.');
+  }
 }
 function addToQueue(buttonId) {
   const button = getButton(buttonId);

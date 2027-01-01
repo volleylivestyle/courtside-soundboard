@@ -713,3 +713,35 @@ html,body{background:#242a2f;color:#f5f6f7}
   .track-preview-actions .btn{flex:1 1 42%;min-width:0}
   .track-preview-status{flex:1 1 100%;margin:1px 0 0}
 }
+
+
+/* CourtSide 2.4.4 — persistent visual feedback while the global fade-out is running. */
+@keyframes fade-all-active-blink {
+  0%, 100% {
+    color: #fff;
+    background: #7d1f2c;
+    border-color: #ff3b50;
+    box-shadow: 0 0 0 0 rgba(255, 59, 80, .18), inset 0 0 0 1px rgba(255,255,255,.08);
+  }
+  50% {
+    color: #fff;
+    background: #d92c42;
+    border-color: #ffd1d7;
+    box-shadow: 0 0 0 4px rgba(255, 59, 80, .22), 0 0 16px rgba(255, 59, 80, .62), inset 0 0 0 1px rgba(255,255,255,.18);
+  }
+}
+#fade-all.fade-all-active {
+  animation: fade-all-active-blink .62s ease-in-out infinite;
+}
+#fade-all.fade-all-active .control-icon {
+  color: #fff;
+}
+@media (prefers-reduced-motion: reduce) {
+  #fade-all.fade-all-active {
+    animation: none;
+    color: #fff;
+    background: #b42332;
+    border: 2px solid #ff3b50;
+    box-shadow: 0 0 0 3px rgba(255, 59, 80, .2);
+  }
+}
