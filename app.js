@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.2.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -444,10 +444,13 @@ function renderBoard() {
     const sourceLabel = track?.title || (playlist ? `${playlist.trackIds.length} TRACCE` : (button.custom ? 'PAD PERSONALIZZATO' : 'CONFIGURA AUDIO'));
     const isEmpty = !button.sourceType || !button.sourceId;
     const playing = Boolean(channel && !channel.paused);
-    const border = button.borderColor || '#405a73';
+    const defaultPalette = ['#b8e63f','#f4df38','#4d9bea','#53d96b','#f2a83b','#50cbd5','#a7df42','#e45f73','#75b9f1','#b9e34a','#f0d54e','#70d66b'];
+    const rawBorder = button.borderColor || '#405a73';
+    const usesDefaultTheme = !button.borderColor || ['#405a73','#405A73','#182838','#000000','#000'].includes(rawBorder);
+    const border = usesDefaultTheme ? defaultPalette[((Math.max(1, Number(button.slot || index + 1)) - 1) % defaultPalette.length)] : rawBorder;
     const alpha = (state.settings.buttonTransparency ?? 100) / 100;
     const classes = ['sound-pad', isEmpty ? 'empty' : '', playing ? 'playing' : '', button.usedCount ? 'tracked' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : ''].filter(Boolean).join(' ');
-    return `<div class="${classes}" role="button" tabindex="0" data-pad-id="${button.id}" draggable="${editMode}" style="--pad-border:${hexToRgba(border,alpha)};--pad-bg:${hexToRgba(border,.23)}" aria-label="${escapeHtml(title)}">
+    return `<div class="${classes}" role="button" tabindex="0" data-pad-id="${button.id}" draggable="${editMode}" style="--pad-border:${hexToRgba(border,alpha)};--pad-bg:${hexToRgba(border,Math.min(.92, .76 * alpha))}" aria-label="${escapeHtml(title)}">
       <div class="pad-top"><span class="pad-index">${String(button.slot || index + 1).padStart(2, '0')}</span>${button.tracked && button.usedCount ? `<span class="pad-uses">${button.usedCount}× USED</span>` : ''}${playing ? '<span class="pad-state">PLAYING</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : '')}</div>
       ${editMode ? `<button type="button" class="pad-menu" data-pad-menu="${button.id}" aria-label="Modifica pad">⋮</button>` : ''}
       <div><div class="pad-name">${escapeHtml(title)}</div><div class="pad-source">${escapeHtml(sourceLabel)}</div></div>
@@ -1110,6 +1113,7 @@ function openNotesEditor() {
 }
 function setView(view) {
   currentView = view;
+  document.querySelector('#app')?.setAttribute('data-active-view', view);
   $$('.view').forEach((element) => element.classList.toggle('active', element.id === `view-${view}`));
   $$('.nav-item[data-view]').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
   if (view === 'board') renderBoard();

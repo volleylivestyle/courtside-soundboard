@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div id="app" class="app-shell">
+  <div id="app" class="app-shell" data-active-view="board">
     <header class="topbar">
       <div class="brand-lockup">
         <div class="brand-mark"><span>CS</span></div>
@@ -49,7 +49,7 @@
             <div class="storage-bar"><span id="storage-bar-fill"></span></div>
             <div class="storage-note" id="storage-note">I file restano sul dispositivo</div>
           </div>
-          <div class="version-note">COURTSIDE AUDIO <span>v1.1.1</span></div>
+          <div class="version-note">COURTSIDE AUDIO <span>v1.2.0</span></div>
         </div>
       </aside>
 
@@ -84,6 +84,7 @@
               <button id="add-audio-main" class="btn btn-primary"><span>＋</span> IMPORTA AUDIO</button>
             </div>
           </div>
+          <div class="board-widgets"><div id="plugin-stack"></div></div>
 
           <div class="board-toolbar">
             <div class="board-legend"><span class="legend-swatch playing"></span> IN RIPRODUZIONE <span class="legend-separator"></span><span class="legend-swatch tracked"></span> UTILIZZATO</div>
@@ -128,7 +129,6 @@
         <div id="queue-preview" class="queue-preview"><div class="rail-empty">La coda è vuota</div></div>
         <div class="rail-divider"></div>
         <div class="rail-widget" id="quick-notes-widget"><div class="rail-widget-heading"><span>NOTE RAPIDE</span><button class="widget-edit" data-action="notes">✎</button></div><textarea id="quick-notes" placeholder="Appunti per la partita…"></textarea></div>
-        <div id="plugin-stack"></div>
         <div class="rail-bottom"><span class="audio-indicator"><i></i> AUDIO ENGINE READY</span><span id="battery-indicator">BATTERY —</span></div>
       </aside>
     </div>

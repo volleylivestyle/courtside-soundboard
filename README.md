@@ -1,4 +1,4 @@
-# CourtSide Soundboard v1.1.0
+# CourtSide Soundboard v1.2.0
 
 Soundboard sportiva installabile su smartphone e tablet Android. È una Progressive Web App (PWA), non un APK nativo. L'app funziona localmente nel browser e non invia la libreria audio a un server.
 
@@ -51,7 +51,7 @@ La decodifica dei formati audio dipende dal browser/dispositivo: MP3 e WAV sono 
 
 I dati audio non vengono caricati su GitHub: sono copiati nell’archivio IndexedDB locale del dispositivo. Per i nomi duplicati è necessario selezionare la cartella che conserva i percorsi interni, non i singoli file.
 
-## Verifiche eseguite nella build v1.1.0
+## Verifiche eseguite nella build v1.2.0
 
 - Apertura dell’interfaccia e rendering di 40 pad su viewport tablet/desktop.
 - Rendering predefinito di 21 pad su viewport smartphone e passaggio a 40.
@@ -66,3 +66,8 @@ I dati audio non vengono caricati su GitHub: sono copiati nell’archivio Indexe
 - Esci da MODIFICA e prova avvio/stop, pressione prolungata, volume e FADE OUT.
 - Crea una playlist, associa un altro pad e prova shuffle/ripetizione.
 - Esporta un backup prima di cancellare i dati del browser o trasferire l'app.
+
+
+## Interfaccia v1.2.0
+
+La schermata soundboard è stata ridisegnata prendendo come riferimento l'organizzazione visiva di All-Sports Soundboard Pro: intestazione compatta, comandi principali, pulsanti colorati lucidi in griglia, e widget audio sotto la barra dei controlli. I colori sono assegnati automaticamente ai pulsanti che nell'XML usavano il colore predefinito; i colori personalizzati espliciti vengono mantenuti.
