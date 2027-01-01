@@ -1,4 +1,28 @@
-# CourtSide Soundboard 2.2.0
+# CourtSide Soundboard 2.3.0
+
+## Novità 2.3.0
+
+- Ingranditi in modo netto i nomi delle voci nel menu verticale: 19 px su tablet e 18 px su smartphone, icone e aree touch maggiorate. L'intervento usa selettori CSS ad alta priorità per prevalere sulle precedenti regole responsive.
+- Aggiornata la versione applicativa e la cache offline a `courtside-soundboard-v15`.
+- Nessuna modifica a `DB_NAME` o `DB_VERSION`: preset, playlist, associazioni e file audio locali rimangono nel database esistente.
+- Il manifest continua a richiedere `display: fullscreen`; questa impostazione viene applicata quando Chrome installa una vera app web (WebAPK), non a una semplice scorciatoia del sito.
+
+## Installazione Android: app vera o semplice collegamento
+
+Per avere CourtSide nell'elenco **Impostazioni → App** e nel cassetto delle applicazioni, deve essere installata come app web tramite Chrome, non soltanto aggiunta come semplice scorciatoia.
+
+1. Apri **Google Chrome** sul tablet e visita l'indirizzo HTTPS di CourtSide Pages.
+2. Apri il menu ⋮ di Chrome e scegli **Installa app**. Se appare **Aggiungi a schermata Home**, aprilo e, nella finestra successiva, scegli **Installa** (non **Crea scorciatoia**).
+3. Conferma **Installa** e attendi il completamento. Poi cerca “CourtSide” nell'elenco delle app Android o in **Impostazioni → App → Tutte le app**.
+4. Apri la nuova app da quell'elenco o dal cassetto applicazioni. Il manifest richiede la modalità `fullscreen` per nascondere le barre di Chrome e di sistema, quando supportata dal browser/dispositivo.
+
+Se in Chrome compare soltanto **Crea scorciatoia**, o se CourtSide compare solo come icona sulla schermata Home e non in Impostazioni → App, è stata creata una scorciatoia e non un WebAPK. In tal caso la modalità `fullscreen` del manifest non può rimuovere la barra di stato. Chrome può creare un WebAPK solo quando il dispositivo e i servizi Google supportano la procedura; il fallback può essere una scorciatoia. La pagina diagnostica `about://webapks` è facoltativa e mostra solo i WebAPK generati da Chrome: se CourtSide non è stata installata come WebAPK, è normale non trovarla lì.
+
+Per dettagli sulla procedura di installazione, consulta la guida ufficiale [Google Chrome per Android – Usare le app web](https://support.google.com/chrome/answer/9658361?hl=it).
+
+---
+
+# CourtSide Soundboard 2.3.0
 
 ## Novità di questa versione
 
@@ -216,3 +240,11 @@ La proprietà `display` del manifest è impostata su `fullscreen`, con `display_
 7. Riaprila dalla sua icona. In modalità `fullscreen` Android nasconde la barra di stato e quella di navigazione; un gesto dal bordo può mostrarle temporaneamente.
 
 Non disinstallare l'app e non cancellare i dati del sito: la modalità di visualizzazione è gestita dal WebAPK, mentre i dati applicativi restano nello stesso database locale.
+
+
+## Novità della versione 2.3.0
+
+- Il menu verticale ora usa testi grandi: 19 px su tablet, 18 px su smartphone; pulsanti alti 64 px (60 px su smartphone), icone 27 px/25 px e larghezza massima 390 px.
+- I testi dei comandi e delle etichette del menu sono stati aumentati, così da renderli leggibili anche a distanza sul tablet.
+- Aggiornata la cache del service worker a `courtside-soundboard-v15`.
+- Nessuna migrazione distruttiva: stesso archivio IndexedDB (`courtside-soundboard-db`, versione 1).
