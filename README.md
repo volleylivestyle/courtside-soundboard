@@ -1,4 +1,4 @@
-# CourtSide Soundboard 1.9.0
+# CourtSide Soundboard 2.0.0
 
 ## Novità di questa versione
 
@@ -166,3 +166,21 @@ Riferimenti pubblici:
 - Associa un file audio di 30 minuti esatti: resta un pad BRANO.
 - Avvia un pad: il suo bordo diventa rosso e più spesso; fermalo e verifica che il bordo ritorni al colore normale.
 - Verifica che la numerazione dei pad e i contatori/indicatori di utilizzo non siano più visualizzati.
+
+
+## Novità della versione 2.0.0
+
+- Le finestre di creazione e modifica dei tasti si aprono a schermo intero, con barra dei comandi sempre accessibile e contenuto scorrevole.
+- La soundboard è suddivisa in due riquadri distinti: **BRANI** per le tracce singole fino a 30 minuti e **PLAYLIST / LIST** per le playlist e i file audio singoli superiori a 30 minuti.
+- In modalità MODIFICA è possibile aggiungere direttamente un nuovo pad BRANO o un nuovo tasto LIST dal riquadro corrispondente; dopo il salvataggio, i tasti vengono ordinati nel gruppo corretto.
+- La griglia torna a **7 colonne** su tablet e schermi più ampi; sugli smartphone resta a 3 colonne.
+- Rimosse le istruzioni in piccolo nella parte inferiore della soundboard.
+- Ridotto lo spazio tra l'intestazione e l'inizio dei riquadri dei pad.
+- Il database locale e i collegamenti audio non vengono azzerati dall'aggiornamento.
+
+## Verifiche previste dopo la pubblicazione
+
+- Aprire un pad esistente e verificare che l'editor occupi tutto lo schermo.
+- Attivare MODIFICA e provare sia **NUOVO PAD** sia **NUOVO TASTO LIST**.
+- Verificare che un brano singolo resti nel riquadro BRANI, una playlist nel riquadro PLAYLIST / LIST e un audio oltre 30 minuti nel riquadro PLAYLIST / LIST.
+- Provare il trascinamento tra pad all'interno dello stesso gruppo: il riordino conserva la separazione BRANI prima e LIST in fondo.

@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '2.0.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -257,8 +257,8 @@ function openModal(title, bodyHtml, options = {}) {
   const root = $('#modal-root');
   const modalId = uid('modal');
   root.innerHTML = `
-    <div class="modal-backdrop" data-dismiss="true">
-      <section class="modal ${options.wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" id="${modalId}">
+    <div class="modal-backdrop ${options.fullscreen ? 'modal-backdrop-fullscreen' : ''}" data-dismiss="true">
+      <section class="modal ${options.wide ? 'wide' : ''} ${options.fullscreen ? 'fullscreen' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" id="${modalId}">
         <header class="modal-header"><h2>${escapeHtml(title)}</h2><button class="modal-close" type="button" data-close-modal aria-label="Chiudi">×</button></header>
         <div class="modal-body">${bodyHtml}</div>
         ${options.footer === false ? '' : `<footer class="modal-footer">${options.footerHtml || '<button class="btn btn-quiet" type="button" data-close-modal>ANNULLA</button>'}</footer>`}
@@ -540,19 +540,21 @@ function renderBoard() {
   const grid = $('#soundboard-grid');
   if (sortPresetButtonsByType(preset)) persist();
   const buttons = preset.buttons || [];
-  // Mostra solo pad realmente configurati. I pad disattivati restano visibili
-  // in MODIFICA per poterli riattivare, ma non occupano spazio in presentazione.
+  // In presentazione mostra i pulsanti configurati. In modifica mostra anche
+  // i pad custom appena creati ma ancora da associare a un audio/playlist.
   const configuredButtons = buttons.filter((button) => {
     const hasTrack = button.sourceType === 'track' && Boolean(getTrack(button.sourceId));
     const playlist = button.sourceType === 'playlist' ? getPlaylist(button.sourceId) : null;
     const hasPlaylist = Boolean(playlist && (playlist.trackIds || []).length);
-    return (hasTrack || hasPlaylist) && (button.enabled !== false || editMode);
+    const newEmptyCustom = editMode && button.custom && !button.sourceId;
+    return (hasTrack || hasPlaylist || newEmptyCustom) && (button.enabled !== false || editMode);
   });
   const visibleButtons = configuredButtons;
   const emptyBoardHint = !visibleButtons.length && !editMode
-    ? '<div class="empty-board-prompt">PRESET VUOTO · ATTIVA MODIFICA PER AGGIUNGERE I PAD</div>'
+    ? '<div class="empty-board-prompt">PRESET VUOTO</div>'
     : '';
-  grid.innerHTML = emptyBoardHint + visibleButtons.map((button, index) => {
+
+  const renderPad = (button, index) => {
     const channel = players.get(button.id);
     const track = button.sourceType === 'track' ? getTrack(button.sourceId) : null;
     const playlist = button.sourceType === 'playlist' ? getPlaylist(button.sourceId) : null;
@@ -573,16 +575,30 @@ function renderBoard() {
       <div class="pad-top">${playing ? '<span class="pad-state">PLAYING</span>' : (disabled ? '<span class="pad-state">DISABLED</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : ''))}</div>
       ${editMode ? `<button type="button" class="pad-menu" data-pad-menu="${button.id}" aria-label="Modifica pad">⋮</button>` : ''}
       <div><div class="pad-name">${escapeHtml(title)}</div><div class="pad-source">${escapeHtml(sourceLabel)}</div></div>
-      <div class="pad-bottom"><span class="pad-type">${listLike ? 'LIST' : (track ? 'BRANO' : sourceState)}</span><span class="pad-play">${playing ? 'Ⅱ' : (channel?.paused ? '▶' : '▶')}</span></div>
+      <div class="pad-bottom"><span class="pad-type">${listLike ? 'LIST' : (track ? 'BRANO' : sourceState)}</span><span class="pad-play">${playing ? 'Ⅱ' : '▶'}</span></div>
     </div>`;
-  }).join('') + (editMode ? `<button class="sound-pad empty" type="button" data-add-custom-pad><div class="pad-top"></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi pulsante personalizzato</div></div><div class="pad-bottom"><span class="pad-type">CUSTOM</span><span class="pad-play">＋</span></div></button>` : '');
+  };
+
+  const trackButtons = visibleButtons.filter((button) => !isListLikePad(button));
+  const listButtons = visibleButtons.filter((button) => isListLikePad(button));
+  const addTrackPad = editMode ? `<button class="sound-pad empty add-pad" type="button" data-add-custom-pad="track"><div class="pad-top"></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi brano singolo</div></div><div class="pad-bottom"><span class="pad-type">BRANO</span><span class="pad-play">＋</span></div></button>` : '';
+  const addListPad = editMode ? `<button class="sound-pad empty add-pad" type="button" data-add-custom-pad="playlist"><div class="pad-top"></div><div><div class="pad-name">NUOVO TASTO LIST</div><div class="pad-source">Associa una playlist</div></div><div class="pad-bottom"><span class="pad-type">LIST</span><span class="pad-play">＋</span></div></button>` : '';
+  const trackSection = (trackButtons.length || editMode) ? `
+    <section class="pad-group-box pad-group-tracks" aria-label="Brani singoli">
+      <div class="pad-group-heading"><span>BRANI</span></div>
+      <div class="pad-group-grid">${trackButtons.map(renderPad).join('')}${addTrackPad}</div>
+    </section>` : '';
+  const listSection = (listButtons.length || editMode) ? `
+    <section class="pad-group-box pad-group-lists" aria-label="Playlist e audio lunghi">
+      <div class="pad-group-heading"><span>PLAYLIST / LIST</span></div>
+      <div class="pad-group-grid">${listButtons.map(renderPad).join('')}${addListPad}${(!listButtons.length && !editMode) ? '<div class="pad-group-empty"></div>' : ''}</div>
+    </section>` : '';
+
+  grid.innerHTML = `${emptyBoardHint}${trackSection}${listSection}`;
   $('#edit-toggle').classList.toggle('fade-control', editMode);
   $('#edit-toggle').innerHTML = `<span class="control-icon">${editMode ? '✓' : '✎'}</span><span>${editMode ? 'FINE MODIFICA' : 'MODIFICA'}</span>`;
-  const disabledCount = configuredButtons.filter((button) => button.enabled === false).length;
-  $('#board-hint').textContent = `${visibleButtons.length} / ${configuredButtons.length} PAD · ${editMode ? 'TOCCA PER CONFIGURARE' : 'TOCCA PER RIPRODURRE · TIENI PREMUTO E TRASCINA PER SPOSTARE'}`;
   renderPresetSelect();
 }
-
 function renderLibrary() {
   $('#track-count').textContent = state.tracks.length;
   const search = ($('#track-search')?.value || '').trim().toLowerCase();
@@ -821,7 +837,7 @@ function openButtonEditor(buttonId) {
     </div>
     <div class="field" style="margin-top:12px"><label>INTERVALLO ANTI-DOPPIO TOCCO (ms)</label><input id="edit-pad-delay" type="number" min="0" max="5000" step="50" value="${button.reclickDelay || 850}"></div>
     <p class="hint">Il FADE OUT del tasto si applica quando lo fermi manualmente. Il fade-out del singolo brano a fine riproduzione si imposta in MODIFICA BRANO.</p>
-  `, {wide: true, footerHtml: `${button.sourceType && button.sourceId ? '<button class="btn btn-quiet modal-actions-left" id="queue-this-pad">AGGIUNGI ALLA CODA</button>' : ''}<button class="btn btn-quiet" id="duplicate-pad">DUPLICA TASTO</button><button class="btn btn-danger" id="delete-any-pad">ELIMINA TASTO</button><button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-pad-edit">SALVA TASTO</button>`});
+  `, {wide: true, fullscreen: true, footerHtml: `${button.sourceType && button.sourceId ? '<button class="btn btn-quiet modal-actions-left" id="queue-this-pad">AGGIUNGI ALLA CODA</button>' : ''}<button class="btn btn-quiet" id="duplicate-pad">DUPLICA TASTO</button><button class="btn btn-danger" id="delete-any-pad">ELIMINA TASTO</button><button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-pad-edit">SALVA TASTO</button>`});
   const typeSelect = $('#edit-pad-type', modal);
   const trackSelect = $('#edit-pad-track', modal);
   const updateSourceFields = () => {
@@ -869,11 +885,12 @@ function openButtonEditor(buttonId) {
   $('#delete-any-pad', modal).addEventListener('click', () => deletePad(button.id));
   $('#duplicate-pad', modal).addEventListener('click', () => duplicatePad(button.id));
 }
-function addCustomPad() {
+function addCustomPad(initialType = 'track') {
   const preset = activePreset();
   const nextSlot = Math.max(0, ...preset.buttons.map((button) => Number(button.slot) || 0)) + 1;
-  const button = defaultButton(nextSlot); button.custom = true; button.label = `NUOVO PAD ${preset.buttons.filter((item) => item.custom).length + 1}`;
-  preset.buttons.push(button); persist().then(() => { renderBoard(); openButtonEditor(button.id); });
+  const button = defaultButton(nextSlot); button.custom = true; button.sourceType = initialType === 'playlist' ? 'playlist' : 'track'; button.sourceId = '';
+  button.label = initialType === 'playlist' ? 'NUOVO TASTO LIST' : `NUOVO PAD ${preset.buttons.filter((item) => item.custom).length + 1}`;
+  preset.buttons.push(button); sortPresetButtonsByType(preset); persist().then(() => { renderBoard(); openButtonEditor(button.id); });
 }
 
 function openPlaylistEditor(playlistId = '') {
@@ -1342,7 +1359,7 @@ function bindEvents() {
     if (action === 'browser-url') return openBrowserUrlEditor();
 
     const addCustom = event.target.closest('[data-add-custom-pad]');
-    if (addCustom) return addCustomPad();
+    if (addCustom) return addCustomPad(addCustom.dataset.addCustomPad || 'track');
     const padMenu = event.target.closest('[data-pad-menu]');
     if (padMenu) { event.stopPropagation(); return openButtonEditor(padMenu.dataset.padMenu); }
     const pad = event.target.closest('[data-pad-id]');
