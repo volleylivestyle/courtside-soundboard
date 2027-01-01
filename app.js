@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -51,7 +51,7 @@ function defaultButton(slot) {
     id: uid('pad'), slot, label: '', sourceType: '', sourceId: '', borderColor: '#405a73',
     enabled: true, tracked: true, usedCount: 0, lastUsed: null, repeat: false,
     shuffle: false, continuous: false, fadeOnStop: true, stopFade: 0.65,
-    preventReclick: true, reclickDelay: 850, custom: false, size: 'normal'
+    preventReclick: true, reclickDelay: 850, custom: false, size: 'normal', gain: 1
   };
 }
 function freshState() {
@@ -294,7 +294,8 @@ async function playChannelTrack(channel, trackId, offset = 0, isResume = false) 
   source.connect(gainNode);
   gainNode.connect(masterGain);
   const button = getButton(channel.buttonId);
-  const gain = Math.max(0, Math.min(2, Number(track.gain ?? 1)));
+  const padGain = Math.max(0, Math.min(2, Number(button?.gain ?? 1)));
+  const gain = Math.max(0, Math.min(4, Number(track.gain ?? 1) * padGain));
   const fadeIn = isResume ? 0 : Math.max(0, Number(track.fadeIn) || 0);
   const fadeOut = Math.max(0, Number(track.fadeOut) || 0);
   const now = ctx.currentTime;
@@ -462,8 +463,14 @@ function renderLibrary() {
   $('#track-count').textContent = state.tracks.length;
   const search = ($('#track-search')?.value || '').trim().toLowerCase();
   const assignedCount = state.tracks.filter((track) => trackIsAssigned(track.id)).length;
-  const totalBytes = state.tracks.reduce((sum, track) => sum + (track.size || 0), 0);
+  const totalBytes = [...new Map(state.tracks.map((track) => [track.audioKey, track])).values()].reduce((sum, track) => sum + (track.size || 0), 0);
   $('#library-summary').textContent = `${state.tracks.length} tracce · ${formatBytes(totalBytes)} · ${assignedCount} associate`;
+  const missingAudio = [...new Set(state.tracks.filter((track) => track.missing).map((track) => track.audioKey))].length;
+  const linker = $('#external-audio-linker');
+  if (linker) {
+    linker.classList.toggle('hidden', missingAudio === 0);
+    $('#external-audio-linker-note').textContent = `${missingAudio} file originali ancora da collegare. Seleziona le cartelle Music e Download del tablet.`;
+  }
   const rows = state.tracks.filter((track) => {
     const matches = !search || `${track.title} ${(track.tags || []).join(' ')}`.toLowerCase().includes(search);
     const assigned = trackIsAssigned(track.id);
@@ -472,8 +479,8 @@ function renderLibrary() {
   $('#track-list').innerHTML = rows.map((track) => `
     <div class="track-row">
       <div class="track-icon">♫</div>
-      <div class="track-main"><div class="track-title">${escapeHtml(track.title)}</div><div class="track-meta">${formatTime(track.duration || 0)} · ${formatBytes(track.size || 0)} · ${(track.tags || []).map(escapeHtml).join(', ') || 'Nessun tag'}${trackIsAssigned(track.id) ? ' · <span class="tag">ASSOCIATA</span>' : ''}</div></div>
-      <div class="track-actions"><button class="small-btn" data-track-preview="${track.id}">▶ ASCOLTA</button><button class="small-btn" data-track-edit="${track.id}">MODIFICA</button><button class="small-btn danger" data-track-delete="${track.id}">ELIMINA</button></div>
+      <div class="track-main"><div class="track-title">${escapeHtml(track.title)}</div><div class="track-meta">${track.missing ? '<span class="tag" style="color:#e8a05f">FILE DA COLLEGARE</span> · ' : ''}${formatTime(track.duration || 0)} · ${formatBytes(track.size || 0)} · ${(track.tags || []).map(escapeHtml).join(', ') || 'Nessun tag'}${trackIsAssigned(track.id) ? ' · <span class="tag">ASSOCIATA</span>' : ''}</div></div>
+      <div class="track-actions">${track.missing ? '' : `<button class="small-btn" data-track-preview="${track.id}">▶ ASCOLTA</button>`}<button class="small-btn" data-track-edit="${track.id}" ${track.missing ? 'disabled' : ''}>MODIFICA</button><button class="small-btn danger" data-track-delete="${track.id}">ELIMINA</button></div>
     </div>`).join('');
   $('#library-empty').classList.toggle('visible', rows.length === 0 && state.tracks.length === 0);
 }
@@ -639,7 +646,9 @@ async function deleteTrack(trackId) {
   for (const preset of state.presets) for (const button of preset.buttons) if (button.sourceType === 'track' && button.sourceId === trackId) { button.sourceType = ''; button.sourceId = ''; }
   state.playlists.forEach((playlist) => playlist.trackIds = playlist.trackIds.filter((id) => id !== trackId));
   state.tracks = state.tracks.filter((item) => item.id !== trackId);
-  await dbDelete('audio', track.audioKey); await persist(); renderAll(); toast('Traccia eliminata.');
+  const audioStillUsed = state.tracks.some((item) => item.id !== trackId && item.audioKey === track.audioKey);
+  if (!audioStillUsed) await dbDelete('audio', track.audioKey);
+  await persist(); renderAll(); toast('Traccia eliminata.');
 }
 function confirmDialog(title, message) {
   return new Promise((resolve) => {
@@ -661,6 +670,7 @@ function openButtonEditor(buttonId) {
       <div class="field full" id="pad-track-field"><label>TRACCIA AUDIO</label><select id="edit-pad-track"><option value="">Seleziona una traccia…</option>${state.tracks.map((track) => `<option value="${track.id}" ${button.sourceType === 'track' && currentSource === track.id ? 'selected' : ''}>${escapeHtml(track.title)}</option>`).join('')}</select></div>
       <div class="field full" id="pad-playlist-field"><label>PLAYLIST</label><select id="edit-pad-playlist"><option value="">Seleziona una playlist…</option>${state.playlists.map((playlist) => `<option value="${playlist.id}" ${button.sourceType === 'playlist' && currentSource === playlist.id ? 'selected' : ''}>${escapeHtml(playlist.name)} (${playlist.trackIds.length} tracce)</option>`).join('')}</select></div>
       <div class="field"><label>DIMENSIONE</label><select id="edit-pad-size"><option value="normal" ${button.size === 'normal' ? 'selected' : ''}>Standard</option><option value="wide" ${button.size === 'wide' ? 'selected' : ''}>Largo (2 colonne)</option><option value="large" ${button.size === 'large' ? 'selected' : ''}>Grande (2 × 2)</option></select></div>
+      <div class="field"><label>GUADAGNO PAD · 0–200%</label><div class="range-line"><input id="edit-pad-gain" type="range" min="0" max="200" value="${Math.round((button.gain ?? 1) * 100)}"><output id="edit-pad-gain-label">${Math.round((button.gain ?? 1) * 100)}%</output></div></div>
       <div class="field"><label>FADE ON-STOP (secondi)</label><input id="edit-pad-stop-fade" type="number" min="0" max="15" step="0.1" value="${Number(button.stopFade ?? state.settings.stopFade)}"></div>
     </div>
     <div class="modal-subhead">COMPORTAMENTO</div>
@@ -682,6 +692,8 @@ function openButtonEditor(buttonId) {
     $('#pad-playlist-field', modal).classList.toggle('hidden', typeSelect.value !== 'playlist');
   };
   typeSelect.addEventListener('change', updateSourceFields); updateSourceFields();
+  const padGain = $('#edit-pad-gain', modal);
+  padGain?.addEventListener('input', () => { $('#edit-pad-gain-label', modal).textContent = `${padGain.value}%`; });
   $('#queue-this-pad', modal)?.addEventListener('click', () => { addToQueue(button.id); closeModal(); });
   $('#save-pad-edit', modal).addEventListener('click', async () => {
     const type = typeSelect.value;
@@ -691,6 +703,7 @@ function openButtonEditor(buttonId) {
     button.sourceType = type; button.sourceId = sourceId;
     button.borderColor = $('#edit-pad-color', modal).value;
     button.size = $('#edit-pad-size', modal).value;
+    button.gain = Math.max(0, Math.min(2, Number($('#edit-pad-gain', modal)?.value ?? 100) / 100));
     button.stopFade = Math.max(0, Number($('#edit-pad-stop-fade', modal).value) || 0);
     button.enabled = $('#edit-pad-enabled', modal).checked;
     button.tracked = $('#edit-pad-tracked', modal).checked;
@@ -947,14 +960,138 @@ async function importBackup(file) {
     await persist(); closeModal(); renderAll(); toast('Backup ripristinato correttamente.', 'success');
   } catch (error) { toast(`Ripristino non riuscito: ${error.message}`, 'error'); }
 }
+function normalizeAudioMatchPath(value) {
+  return String(value || '').replace(/\\/g, '/').replace(/^\/+/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\/{2,}/g, '/');
+}
+function allSportsAudioGroups() {
+  const groups = new Map();
+  for (const track of state.tracks || []) {
+    if (!track.missing) continue;
+    if (!groups.has(track.audioKey)) groups.set(track.audioKey, {audioKey: track.audioKey, sourcePath: track.sourcePath || '', filename: track.sourceBasename || track.originalName || track.title, tracks: []});
+    groups.get(track.audioKey).tracks.push(track);
+  }
+  return [...groups.values()];
+}
+function updateAllSportsLinkerModal(modal) {
+  if (!modal) return;
+  const groups = allSportsAudioGroups();
+  const linked = modal.querySelector('#allsports-linked-count');
+  const list = modal.querySelector('#allsports-missing-list');
+  if (linked) linked.textContent = `${state.tracks.length - state.tracks.filter((t) => t.missing).length} varianti collegate · ${groups.length} file fisici ancora da collegare`;
+  if (list) list.innerHTML = groups.slice(0, 8).map((item) => `<div class="track-pick"><span>${escapeHtml(item.filename)}</span><small>${escapeHtml(item.sourcePath.replace('/storage/emulated/0/', ''))}</small></div>`).join('') + (groups.length > 8 ? `<div class="hint">…e altri ${groups.length - 8} file</div>` : '');
+  const done = groups.length === 0;
+  const complete = modal.querySelector('#allsports-link-complete');
+  if (complete) complete.classList.toggle('hidden', !done);
+  const buttons = modal.querySelectorAll('[data-allsports-folder], [data-allsports-files]');
+  buttons.forEach((button) => button.disabled = done);
+}
+async function openAllSportsAudioLinker() {
+  const groups = allSportsAudioGroups();
+  if (!groups.length) return toast('Tutti i file audio sono già collegati.', 'success');
+  const modal = openModal('Collega i brani originali', `
+    <div class="modal-note">La configurazione è stata importata. Gli XML indicano i percorsi originali, ma non contengono la musica. Per collegare automaticamente i file presenti sul tablet, scegli prima la cartella <strong>Music</strong> e poi la cartella <strong>Download</strong>. Puoi ripetere la selezione: i file già riconosciuti non verranno duplicati.</div>
+    <div class="playlist-card" style="margin-bottom:10px"><div class="card-kicker">STATO IMPORTAZIONE</div><h3 id="allsports-linked-count">${groups.length} file da collegare</h3><div id="allsports-missing-list" class="track-pick-list">${groups.slice(0,8).map((item) => `<div class="track-pick"><span>${escapeHtml(item.filename)}</span><small>${escapeHtml(item.sourcePath.replace('/storage/emulated/0/',''))}</small></div>`).join('')}${groups.length>8?`<div class="hint">…e altri ${groups.length-8} file</div>`:''}</div></div>
+    <div class="form-grid">
+      <button class="btn btn-primary" type="button" data-allsports-folder>SELEZIONA CARTELLA AUDIO</button>
+      <button class="btn btn-quiet" type="button" data-allsports-files>SELEZIONA FILE SINGOLI</button>
+    </div>
+    <p class="hint">Il metodo cartella conserva i percorsi interni e distingue anche i brani con lo stesso nome. Selezionando file singoli, i nomi duplicati potrebbero richiedere un passaggio aggiuntivo.</p>
+    <div id="allsports-link-complete" class="modal-note hidden" style="margin-top:10px">Tutti i file audio sono stati collegati. Puoi chiudere questa finestra e provare i pulsanti.</div>
+  `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button>'});
+  $('[data-allsports-folder]', modal).addEventListener('click', () => $('#allsports-audio-folder-picker').click());
+  $('[data-allsports-files]', modal).addEventListener('click', () => $('#allsports-audio-file-picker').click());
+  updateAllSportsLinkerModal(modal);
+}
+async function linkAllSportsAudioFiles(fileList) {
+  const files = [...(fileList || [])].filter((file) => file && (file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|mp4)$/i.test(file.name)));
+  if (!files.length) return toast('Non sono stati selezionati file audio.', 'error');
+  const groups = allSportsAudioGroups();
+  if (!groups.length) return;
+  const expectedBasenameCounts = new Map();
+  groups.forEach((group) => {
+    const key = normalizeAudioMatchPath(group.filename);
+    expectedBasenameCounts.set(key, (expectedBasenameCounts.get(key) || 0) + 1);
+  });
+  const candidates = files.map((file) => ({file, relative: normalizeAudioMatchPath(file.webkitRelativePath || file.name), basename: normalizeAudioMatchPath(file.name)}));
+  const usedFiles = new Set();
+  let linked = 0;
+  const linkedKeys = new Set();
+  for (const group of groups) {
+    const expected = normalizeAudioMatchPath(group.sourcePath.replace('/storage/emulated/0/', ''));
+    let matches = candidates.filter((candidate) => !usedFiles.has(candidate.file) && (expected === candidate.relative || expected.endsWith('/' + candidate.relative) || candidate.relative.endsWith('/' + expected)));
+    if (matches.length !== 1) {
+      const basenameKey = normalizeAudioMatchPath(group.filename);
+      if ((expectedBasenameCounts.get(basenameKey) || 0) === 1) {
+        matches = candidates.filter((candidate) => !usedFiles.has(candidate.file) && candidate.basename === basenameKey);
+      }
+    }
+    if (matches.length !== 1) continue;
+    const file = matches[0].file;
+    usedFiles.add(file);
+    try {
+      await dbPut('audio', file, group.audioKey);
+      const duration = await readDurationFallback(file);
+      for (const track of group.tracks) {
+        track.missing = false;
+        track.size = file.size;
+        track.type = file.type || track.type || 'audio/*';
+        track.duration = duration || track.duration || 0;
+        if (duration && track.trimStart >= duration) track.trimStart = 0;
+        if (duration && (track.trimEnd == null || track.trimEnd > duration)) track.trimEnd = duration;
+        delete track._buffer;
+      }
+      linked++;
+      linkedKeys.add(group.audioKey);
+    } catch (error) {
+      toast(`Errore su ${file.name}: ${error.message}`, 'error');
+    }
+  }
+  await persist();
+  renderAll();
+  const modal = $('#modal-root .modal');
+  if (modal) updateAllSportsLinkerModal(modal);
+  const stillMissing = allSportsAudioGroups().length;
+  toast(`${linked} file collegati. ${stillMissing} ancora da collegare.`, stillMissing ? '' : 'success');
+  if (!stillMissing && modal) {
+    setTimeout(() => { if ($('#modal-root .modal')) closeModal(); }, 900);
+  }
+}
+async function importAllSportsConfig(file) {
+  try {
+    const pack = JSON.parse(await file.text());
+    if (pack.format !== 'courtside-allsports-import' || pack.version !== 1 || !pack.state?.presets?.length || !Array.isArray(pack.state.tracks) || !Array.isArray(pack.state.playlists)) {
+      throw new Error('File di conversione All-Sports non riconosciuto.');
+    }
+    const hasExistingData = (state.tracks || []).length || (state.playlists || []).length || (state.presets || []).some((preset) => (preset.buttons || []).some((button) => button.sourceId));
+    if (hasExistingData && !await confirmDialog('Sostituire la configurazione attuale?', 'Preset, pulsanti e playlist presenti in CourtSide verranno sostituiti con quelli importati.')) return;
+    for (const track of (state.tracks || [])) if (track.audioKey) await dbDelete('audio', track.audioKey);
+    state = clone(pack.state);
+    state.settings ||= freshState().settings;
+    state.settings.compactPadView = (window.innerWidth || 1024) <= 520;
+    state.queue = [];
+    state.tracks.forEach((track) => { track.missing = true; track.size = 0; track.duration = 0; delete track._buffer; });
+    if (!state.presets.some((preset) => preset.id === state.activePresetId)) state.activePresetId = state.presets[0].id;
+    await persist();
+    closeModal();
+    renderAll();
+    const report = pack.report || {};
+    toast(`Configurazione importata: ${report.presetCount || state.presets.length} preset, ${report.playlistCount || state.playlists.length} playlist.`, 'success');
+    await openAllSportsAudioLinker();
+  } catch (error) {
+    toast(`Importazione All-Sports non riuscita: ${error.message}`, 'error');
+  }
+}
+
 function openBackupManager() {
   openModal('Backup / Ripristino', `
     <div class="modal-note">Il backup include preset, pulsanti, playlist, impostazioni e file audio importati. Il file può essere voluminoso: conserva una copia in un luogo sicuro.</div>
     <div class="playlist-card" style="margin-bottom:10px"><div class="card-kicker">EXPORT</div><h3>Esporta tutti i dati</h3><p>Crea un unico file JSON con i tuoi media e le configurazioni.</p><div class="playlist-card-actions"><button class="btn btn-primary" id="backup-export">ESPORTA BACKUP</button></div></div>
     <div class="playlist-card"><div class="card-kicker">IMPORT</div><h3>Ripristina da backup</h3><p>Carica un backup creato con CourtSide Soundboard.</p><div class="playlist-card-actions"><button class="small-btn" id="backup-import">SCEGLI BACKUP</button></div></div>
+    <div class="playlist-card" style="margin-top:10px"><div class="card-kicker">MIGRAZIONE</div><h3>Importa All-Sports Soundboard Pro</h3><p>Carica il file di configurazione convertito dagli XML. Successivamente potrai collegare le cartelle Music e Download del tablet.</p><div class="playlist-card-actions"><button class="btn btn-primary" id="allsports-config-import">IMPORTA CONFIGURAZIONE ALL-SPORTS</button></div></div>
   `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button>'});
   $('#backup-export').addEventListener('click', exportBackup);
   $('#backup-import').addEventListener('click', () => { $('#backup-file-picker').onchange = (event) => { const file = event.target.files?.[0]; if (file) importBackup(file); event.target.value = ''; }; $('#backup-file-picker').click(); });
+  $('#allsports-config-import').addEventListener('click', () => { $('#allsports-config-picker').onchange = (event) => { const file = event.target.files?.[0]; if (file) importAllSportsConfig(file); event.target.value = ''; }; $('#allsports-config-picker').click(); });
 }
 
 function openNotesEditor() {
@@ -1083,6 +1220,9 @@ function bindEvents() {
   window.addEventListener('online', renderStatus); window.addEventListener('offline', renderStatus);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && players.size) requestWakeLock(); });
   $('#backup-file-picker').addEventListener('change', (event) => { const file = event.target.files?.[0]; if (file) importBackup(file); event.target.value = ''; });
+  $('#allsports-audio-folder-picker').addEventListener('change', (event) => { linkAllSportsAudioFiles(event.target.files); event.target.value = ''; });
+  $('#allsports-audio-file-picker').addEventListener('change', (event) => { linkAllSportsAudioFiles(event.target.files); event.target.value = ''; });
+  $('#open-allsports-linker')?.addEventListener('click', openAllSportsAudioLinker);
 }
 
 async function switchPreset(direction) {

@@ -1,4 +1,4 @@
-# CourtSide Soundboard v1.0.0
+# CourtSide Soundboard v1.1.0
 
 Soundboard sportiva installabile su smartphone e tablet Android. È una Progressive Web App (PWA), non un APK nativo. L'app funziona localmente nel browser e non invia la libreria audio a un server.
 
@@ -17,6 +17,8 @@ Soundboard sportiva installabile su smartphone e tablet Android. È una Progress
 - Widget: misuratore audio, mini web view, note, immagine personalizzata e controllo gain.
 - Blocco touch dell'interfaccia, indicatore rete/batteria quando supportato.
 - Backup completo JSON con preset, playlist, impostazioni e file audio incorporati.
+- Importazione di una configurazione convertita da All-Sports Soundboard Pro XML, con collegamento automatico ai file originali selezionando cartelle o file multipli.
+- Guadagno individuale del pad, applicato in combinazione con il guadagno della traccia.
 - Archivio IndexedDB locale e shell PWA disponibile offline dopo il primo caricamento.
 
 ## Installazione su Android
@@ -39,12 +41,23 @@ Questa consegna non è un APK nativo. La PWA non può silenziare la suoneria o i
 
 La decodifica dei formati audio dipende dal browser/dispositivo: MP3 e WAV sono generalmente i formati più interoperabili; M4A/AAC/MP4 possono variare. I file protetti da DRM non sono utilizzabili. Nessun file audio è fornito con l'app.
 
-## Verifiche eseguite nella build v1.0.0
+## Migrazione da All-Sports Soundboard Pro
+
+1. Apri **Backup / Ripristino** e scegli **Importa configurazione All-Sports**.
+2. Seleziona il file JSON di conversione generato per il tuo archivio XML.
+3. Nella finestra successiva seleziona la cartella `Music` del tablet, poi ripeti scegliendo `Download`. È possibile aggiungere anche file audio singoli.
+4. L’app confronta i percorsi relativi e i nomi dei file; quelli non riconosciuti restano elencati come mancanti nella Libreria audio.
+5. Dopo il collegamento, esporta un backup CourtSide per conservare configurazione e media insieme.
+
+I dati audio non vengono caricati su GitHub: sono copiati nell’archivio IndexedDB locale del dispositivo. Per i nomi duplicati è necessario selezionare la cartella che conserva i percorsi interni, non i singoli file.
+
+## Verifiche eseguite nella build v1.1.0
 
 - Apertura dell’interfaccia e rendering di 40 pad su viewport tablet/desktop.
 - Rendering predefinito di 21 pad su viewport smartphone e passaggio a 40.
 - Import di un WAV, associazione del file a un pad, avvio audio e dissolvenza.
 - Apertura degli editor per pad e playlist; assenza di errori JavaScript nei flussi testati.
+- Aggiunta del parser del pacchetto JSON migrato e della funzione di associazione audio tramite percorsi relativi / nomi file.
 
 ## Test rapido
 
