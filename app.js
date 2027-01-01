@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.4.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -33,9 +33,6 @@ let db;
 let state;
 let audioContext;
 let masterGain;
-let analyser;
-let analyserData;
-let meterRaf = 0;
 let players = new Map();
 let tempButtons = new Map();
 let suppressPadClick = false;
@@ -60,7 +57,7 @@ function freshState() {
     version: 1,
     activePresetId: '',
     presets: [{
-      id: uid('preset'), name: 'Match Day', titleColor: '#f2f5f8', theme: '#182838',
+      id: uid('preset'), name: 'Principale', titleColor: '#f2f5f8', theme: '#182838',
       background: 'court', logoData: '', enabled: true, buttons
     }],
     tracks: [], playlists: [], queue: [],
@@ -70,6 +67,7 @@ function freshState() {
       buttonTransparency: 100, pluginTransparency: 100,
       compactPadView: (window.innerWidth || 1024) <= 520,
       plugins: {meter: false, browser: false, notes: true, image: false, gain: false},
+      migrations: {},
       browserUrl: 'https://www.fivb.com/', customImage: '',
       librarySort: 'title'
     }
@@ -115,7 +113,14 @@ function getTrack(id) { return state.tracks.find((track) => track.id === id); }
 function getPlaylist(id) { return state.playlists.find((playlist) => playlist.id === id); }
 function getButton(id) { return activePreset()?.buttons.find((button) => button.id === id) || state.presets.flatMap((preset) => preset.buttons || []).find((button) => button.id === id) || tempButtons.get(id); }
 function trackIsAssigned(trackId) {
-  return state.presets.some((preset) => preset.buttons.some((button) => button.sourceType === 'track' && button.sourceId === trackId || button.sourceType === 'playlist' && getPlaylist(button.sourceId)?.trackIds.includes(trackId)));
+  // Un audio è necessario se è usato da un pad attivo oppure da una playlist
+  // ancora presente. I pad disattivati restano recuperabili in MODIFICA, ma
+  // non obbligano a collegare file che non servono durante l'uso normale.
+  const usedByActivePad = state.presets.some((preset) => (preset.buttons || []).some((button) =>
+    button.enabled !== false && button.sourceType === 'track' && button.sourceId === trackId
+  ));
+  const usedByPlaylist = (state.playlists || []).some((playlist) => (playlist.trackIds || []).includes(trackId));
+  return usedByActivePad || usedByPlaylist;
 }
 
 function toast(message, type = '') {
@@ -160,13 +165,8 @@ function initAudio() {
   if (!Context) throw new Error('Web Audio API non supportata da questo browser.');
   audioContext = new Context();
   masterGain = audioContext.createGain();
-  analyser = audioContext.createAnalyser();
-  analyser.fftSize = 256;
-  analyserData = new Uint8Array(analyser.frequencyBinCount);
   masterGain.gain.value = state.settings.muted ? 0 : state.settings.masterVolume / 100;
-  masterGain.connect(analyser);
-  analyser.connect(audioContext.destination);
-  startMeterLoop();
+  masterGain.connect(audioContext.destination);
   return audioContext;
 }
 async function getDecodedTrack(trackId) {
@@ -196,22 +196,6 @@ function releaseWakeLockIfIdle() {
   if (players.size) return;
   window._csWakeLock?.release?.().catch?.(() => {});
   window._csWakeLock = null;
-}
-
-function startMeterLoop() {
-  if (!analyser || meterRaf) return;
-  const draw = () => {
-    if (!analyser || !analyserData) { meterRaf = 0; return; }
-    analyser.getByteFrequencyData(analyserData);
-    const average = analyserData.reduce((sum, value) => sum + value, 0) / analyserData.length;
-    const level = Math.min(100, Math.round(average / 1.8));
-    const fill = $('#output-meter-fill');
-    const number = $('#output-meter-value');
-    if (fill) fill.style.width = `${level}%`;
-    if (number) number.textContent = `${level}%`;
-    meterRaf = requestAnimationFrame(draw);
-  };
-  meterRaf = requestAnimationFrame(draw);
 }
 
 function updateMasterGain() {
@@ -425,54 +409,67 @@ function renderPresetSelect() {
 function renderBoard() {
   const preset = activePreset();
   if (!preset) return;
-  $('#preset-title').textContent = preset.name;
-  $('#preset-title').style.color = preset.titleColor || '#f2f5f8';
-  $('#preset-logo-container').innerHTML = preset.logoData ? `<img class="preset-logo-view" src="${escapeHtml(preset.logoData)}" alt="Logo ${escapeHtml(preset.name)}">` : '';
   $('.control-deck').style.background = `linear-gradient(110deg,${hexToRgba(preset.theme || '#182838', .84)},#192636)`;
   $('.control-deck').style.borderColor = hexToRgba(preset.theme || '#405a73', .95);
   const grid = $('#soundboard-grid');
   const buttons = preset.buttons || [];
-  const visibleButtons = state.settings.compactPadView ? buttons.filter((button) => button.custom || (button.slot || 0) <= 21) : buttons;
-  $('#button-count').textContent = buttons.length;
-  $('#pad-count-toggle').textContent = state.settings.compactPadView ? 'Mostra 40 pad' : 'Mostra 21 pad';
-  $('#pad-count-toggle').classList.toggle('hidden', buttons.length <= 21);
-  grid.innerHTML = visibleButtons.map((button, index) => {
+  // Mostra solo pad realmente configurati. I pad disattivati restano visibili
+  // in MODIFICA per poterli riattivare, ma non occupano spazio in presentazione.
+  const configuredButtons = buttons.filter((button) => {
+    const hasTrack = button.sourceType === 'track' && Boolean(getTrack(button.sourceId));
+    const playlist = button.sourceType === 'playlist' ? getPlaylist(button.sourceId) : null;
+    const hasPlaylist = Boolean(playlist && (playlist.trackIds || []).length);
+    return (hasTrack || hasPlaylist) && (button.enabled !== false || editMode);
+  });
+  const compactEligibleButtons = configuredButtons.filter((button) => button.custom || (button.slot || 0) <= 21);
+  const hasCompactAlternative = compactEligibleButtons.length !== configuredButtons.length;
+  const visibleButtons = state.settings.compactPadView ? compactEligibleButtons : configuredButtons;
+  $('#button-count').textContent = String(configuredButtons.filter((button) => button.enabled !== false).length);
+  $('#pad-count-toggle').textContent = state.settings.compactPadView ? 'Mostra tutti i pad' : 'Vista compatta';
+  $('#pad-count-toggle').classList.toggle('hidden', !hasCompactAlternative);
+  const emptyBoardHint = !visibleButtons.length && !editMode
+    ? '<div class="empty-board-prompt">PRESET VUOTO · ATTIVA MODIFICA PER AGGIUNGERE I PAD</div>'
+    : '';
+  grid.innerHTML = emptyBoardHint + visibleButtons.map((button, index) => {
     const channel = players.get(button.id);
     const track = button.sourceType === 'track' ? getTrack(button.sourceId) : null;
     const playlist = button.sourceType === 'playlist' ? getPlaylist(button.sourceId) : null;
-    const title = button.label || (button.sourceType ? (track?.title || playlist?.name || 'Pad non configurato') : `PAD ${String(button.slot || index + 1).padStart(2, '0')}`);
-    const sourceLabel = track?.title || (playlist ? `${playlist.trackIds.length} TRACCE` : (button.custom ? 'PAD PERSONALIZZATO' : 'CONFIGURA AUDIO'));
-    const isEmpty = !button.sourceType || !button.sourceId;
+    const title = button.label || (track?.title || playlist?.name || `PAD ${String(button.slot || index + 1).padStart(2, '0')}`);
+    const sourceLabel = track?.title || (playlist ? `${playlist.trackIds.length} TRACCE` : 'CONFIGURA AUDIO');
     const playing = Boolean(channel && !channel.paused);
+    const disabled = button.enabled === false;
     const defaultPalette = ['#b8e63f','#f4df38','#4d9bea','#53d96b','#f2a83b','#50cbd5','#a7df42','#e45f73','#75b9f1','#b9e34a','#f0d54e','#70d66b'];
     const rawBorder = button.borderColor || '#405a73';
     const usesDefaultTheme = !button.borderColor || ['#405a73','#405A73','#182838','#000000','#000'].includes(rawBorder);
     const border = usesDefaultTheme ? defaultPalette[((Math.max(1, Number(button.slot || index + 1)) - 1) % defaultPalette.length)] : rawBorder;
     const alpha = (state.settings.buttonTransparency ?? 100) / 100;
-    const classes = ['sound-pad', isEmpty ? 'empty' : '', playing ? 'playing' : '', button.usedCount ? 'tracked' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : ''].filter(Boolean).join(' ');
+    const classes = ['sound-pad', playing ? 'playing' : '', button.usedCount ? 'tracked' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : '', disabled ? 'disabled-pad' : ''].filter(Boolean).join(' ');
+    const sourceState = disabled ? 'DISATTIVATO' : (track?.missing ? 'FILE DA COLLEGARE' : (playlist ? 'PLAYLIST' : 'AUDIO TRACK'));
     return `<div class="${classes}" role="button" tabindex="0" data-pad-id="${button.id}" draggable="${editMode}" style="--pad-border:${hexToRgba(border,alpha)};--pad-bg:${hexToRgba(border,Math.min(.92, .76 * alpha))}" aria-label="${escapeHtml(title)}">
-      <div class="pad-top"><span class="pad-index">${String(button.slot || index + 1).padStart(2, '0')}</span>${button.tracked && button.usedCount ? `<span class="pad-uses">${button.usedCount}× USED</span>` : ''}${playing ? '<span class="pad-state">PLAYING</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : '')}</div>
+      <div class="pad-top"><span class="pad-index">${String(button.slot || index + 1).padStart(2, '0')}</span>${button.tracked && button.usedCount ? `<span class="pad-uses">${button.usedCount}× USED</span>` : ''}${playing ? '<span class="pad-state">PLAYING</span>' : (disabled ? '<span class="pad-state">DISABLED</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : ''))}</div>
       ${editMode ? `<button type="button" class="pad-menu" data-pad-menu="${button.id}" aria-label="Modifica pad">⋮</button>` : ''}
       <div><div class="pad-name">${escapeHtml(title)}</div><div class="pad-source">${escapeHtml(sourceLabel)}</div></div>
-      <div class="pad-bottom"><span class="pad-type">${isEmpty ? (button.custom ? 'CUSTOM SLOT' : 'EMPTY SLOT') : (button.sourceType === 'playlist' ? 'PLAYLIST' : 'AUDIO TRACK')}</span><span class="pad-play">${playing ? 'Ⅱ' : (channel?.paused ? '▶' : (isEmpty ? '+' : '▶'))}</span></div>
+      <div class="pad-bottom"><span class="pad-type">${sourceState}</span><span class="pad-play">${playing ? 'Ⅱ' : (channel?.paused ? '▶' : '▶')}</span></div>
     </div>`;
   }).join('') + (editMode ? `<button class="sound-pad empty" type="button" data-add-custom-pad><div class="pad-top"><span class="pad-index">＋</span></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi pulsante personalizzato</div></div><div class="pad-bottom"><span class="pad-type">CUSTOM</span><span class="pad-play">＋</span></div></button>` : '');
   $('#edit-toggle').classList.toggle('fade-control', editMode);
   $('#edit-toggle').innerHTML = `<span class="control-icon">${editMode ? '✓' : '✎'}</span><span>${editMode ? 'FINE MODIFICA' : 'MODIFICA'}</span>`;
-  $('#board-hint').textContent = `${visibleButtons.filter((button) => !button.custom).length} / ${buttons.filter((button) => !button.custom).length} PAD STANDARD · ${editMode ? 'MODIFICA' : 'PRESENTAZIONE'}`;
+  const disabledCount = configuredButtons.filter((button) => button.enabled === false).length;
+  $('#board-hint').textContent = `${visibleButtons.length} / ${configuredButtons.length} PAD MOSTRATI · ${editMode && disabledCount ? `${disabledCount} DISATTIVATI` : (editMode ? 'MODIFICA' : 'PRESENTAZIONE')}`;
   renderPresetSelect();
 }
+
 function renderLibrary() {
   $('#track-count').textContent = state.tracks.length;
   const search = ($('#track-search')?.value || '').trim().toLowerCase();
   const assignedCount = state.tracks.filter((track) => trackIsAssigned(track.id)).length;
   const totalBytes = [...new Map(state.tracks.map((track) => [track.audioKey, track])).values()].reduce((sum, track) => sum + (track.size || 0), 0);
   $('#library-summary').textContent = `${state.tracks.length} tracce · ${formatBytes(totalBytes)} · ${assignedCount} associate`;
-  const missingAudio = [...new Set(state.tracks.filter((track) => track.missing).map((track) => track.audioKey))].length;
+  const missingAudio = allSportsAudioGroups().length;
   const linker = $('#external-audio-linker');
   if (linker) {
     linker.classList.toggle('hidden', missingAudio === 0);
-    $('#external-audio-linker-note').textContent = `${missingAudio} file originali ancora da collegare. Seleziona le cartelle Music e Download del tablet.`;
+    $('#external-audio-linker-note').textContent = `${missingAudio} file audio ancora necessari per i pad attivi e le playlist. I brani non utilizzati non vengono richiesti.`;
   }
   const rows = state.tracks.filter((track) => {
     const matches = !search || `${track.title} ${(track.tags || []).join(' ')}`.toLowerCase().includes(search);
@@ -482,7 +479,7 @@ function renderLibrary() {
   $('#track-list').innerHTML = rows.map((track) => `
     <div class="track-row">
       <div class="track-icon">♫</div>
-      <div class="track-main"><div class="track-title">${escapeHtml(track.title)}</div><div class="track-meta">${track.missing ? '<span class="tag" style="color:#e8a05f">FILE DA COLLEGARE</span> · ' : ''}${formatTime(track.duration || 0)} · ${formatBytes(track.size || 0)} · ${(track.tags || []).map(escapeHtml).join(', ') || 'Nessun tag'}${trackIsAssigned(track.id) ? ' · <span class="tag">ASSOCIATA</span>' : ''}</div></div>
+      <div class="track-main"><div class="track-title">${escapeHtml(track.title)}</div><div class="track-meta">${track.missing ? (trackIsAssigned(track.id) ? '<span class="tag" style="color:#e8a05f">FILE DA COLLEGARE</span> · ' : '<span class="tag">NON ASSOCIATA · FILE NON NECESSARIO</span> · ') : ''}${formatTime(track.duration || 0)} · ${formatBytes(track.size || 0)} · ${(track.tags || []).map(escapeHtml).join(', ') || 'Nessun tag'}${trackIsAssigned(track.id) ? ' · <span class="tag">ASSOCIATA</span>' : ''}</div></div>
       <div class="track-actions">${track.missing ? '' : `<button class="small-btn" data-track-preview="${track.id}">▶ ASCOLTA</button>`}<button class="small-btn" data-track-edit="${track.id}" ${track.missing ? 'disabled' : ''}>MODIFICA</button><button class="small-btn danger" data-track-delete="${track.id}">ELIMINA</button></div>
     </div>`).join('');
   $('#library-empty').classList.toggle('visible', rows.length === 0 && state.tracks.length === 0);
@@ -496,9 +493,12 @@ function renderPlaylists() {
 }
 function renderPresets() {
   $('#preset-count').textContent = state.presets.length;
-  $('#preset-list').innerHTML = state.presets.map((preset) => `
-    <article class="preset-card ${preset.id === state.activePresetId ? 'active-preset' : ''}"><div class="card-kicker"><span class="preset-color" style="background:${preset.titleColor}"></span>${preset.id === state.activePresetId ? 'ATTIVO' : (preset.enabled ? 'DISPONIBILE' : 'DISABILITATO')}</div><h3>${escapeHtml(preset.name)}</h3><p>${preset.buttons.length} pad · ${preset.buttons.filter((button) => button.sourceId).length} programmati</p>
-      <div class="preset-card-actions"><button class="small-btn" data-preset-use="${preset.id}" ${preset.enabled ? '' : 'disabled'}>APRI</button><button class="small-btn" data-preset-edit="${preset.id}">MODIFICA</button><button class="small-btn" data-preset-clone="${preset.id}">CLONA</button></div></article>`).join('');
+  $('#preset-list').innerHTML = state.presets.map((preset) => {
+    const configuredCount = (preset.buttons || []).filter((button) => button.sourceType && button.sourceId).length;
+    return `
+    <article class="preset-card ${preset.id === state.activePresetId ? 'active-preset' : ''}"><div class="card-kicker"><span class="preset-color" style="background:${preset.titleColor}"></span>${preset.id === state.activePresetId ? 'ATTIVO' : (preset.enabled ? 'DISPONIBILE' : 'DISABILITATO')}</div><h3>${escapeHtml(preset.name)}</h3><p>${configuredCount} pad configurati</p>
+      <div class="preset-card-actions"><button class="small-btn" data-preset-use="${preset.id}" ${preset.enabled ? '' : 'disabled'}>APRI</button><button class="small-btn" data-preset-edit="${preset.id}">MODIFICA</button><button class="small-btn" data-preset-clone="${preset.id}">CLONA</button></div></article>`;
+  }).join('');
   renderPresetSelect();
 }
 function renderNowPlaying() {
@@ -520,14 +520,11 @@ function renderPlugins() {
   const plugins = state.settings.plugins || {};
   $('#quick-notes-widget')?.classList.toggle('hidden', !plugins.notes);
   const cards = [];
-  if (plugins.meter) cards.push(`<div class="rail-widget"><div class="rail-widget-heading"><span>OUTPUT METER</span><strong id="output-meter-value">0%</strong></div><div class="mini-progress"><span id="output-meter-fill"></span></div></div>`);
-  if (plugins.gain) cards.push(`<div class="rail-widget"><div class="rail-widget-heading"><span>LIVE GAIN</span><strong id="live-gain-label">${state.settings.masterVolume}%</strong></div><input id="live-gain" class="range" type="range" min="0" max="100" value="${state.settings.masterVolume}"></div>`);
   if (plugins.browser) cards.push(`<div class="rail-widget"><div class="rail-widget-heading"><span>WEB VIEW</span><button class="widget-edit" data-action="browser-url">↗</button></div><iframe title="Web view personalizzata" src="${escapeHtml(escapeUrl(state.settings.browserUrl) || 'about:blank')}" sandbox="allow-forms allow-scripts allow-same-origin" style="width:100%;height:130px;border:0;border-radius:6px;background:#fff"></iframe></div>`);
   if (plugins.image && state.settings.customImage) cards.push(`<div class="rail-widget"><div class="rail-widget-heading"><span>IMMAGINE PERSONALIZZATA</span></div><img src="${escapeHtml(state.settings.customImage)}" alt="Immagine personalizzata" style="width:100%;max-height:150px;object-fit:contain;border-radius:6px"></div>`);
   stack.innerHTML = cards.join('');
+  $('.board-widgets')?.classList.toggle('hidden', cards.length === 0);
   stack.style.opacity = String((state.settings.pluginTransparency ?? 100) / 100);
-  $('#live-gain')?.addEventListener('input', (event) => { state.settings.masterVolume = Number(event.target.value); $('#live-gain-label').textContent = `${event.target.value}%`; updateMasterGain(); persist(); });
-  if (plugins.meter) startMeterLoop();
 }
 function renderStatus() {
   const online = navigator.onLine;
@@ -728,8 +725,8 @@ function openButtonEditor(buttonId) {
 }
 function addCustomPad() {
   const preset = activePreset();
-  const nextSlot = Math.max(STANDARD_BUTTONS, ...preset.buttons.map((button) => button.slot || 0)) + 1;
-  const button = defaultButton(nextSlot); button.custom = true; button.label = `NUOVO PAD ${nextSlot - STANDARD_BUTTONS}`;
+  const nextSlot = Math.max(0, ...preset.buttons.map((button) => Number(button.slot) || 0)) + 1;
+  const button = defaultButton(nextSlot); button.custom = true; button.label = `NUOVO PAD ${preset.buttons.filter((item) => item.custom).length + 1}`;
   preset.buttons.push(button); persist().then(() => { renderBoard(); openButtonEditor(button.id); });
 }
 
@@ -796,7 +793,7 @@ function openPresetEditor(presetId = '') {
     <div class="field"><label>LOGO SQUADRA</label><div style="display:flex;align-items:center;gap:10px"><button type="button" class="small-btn" id="choose-preset-logo">SCEGLI IMMAGINE</button><span class="hint" id="preset-logo-state">${preset?.logoData ? 'Logo caricato' : 'Nessun logo'}</span></div></div>
     ${preset?.logoData ? `<img src="${preset.logoData}" alt="Logo preset" style="max-width:95px;max-height:75px;object-fit:contain;background:#fff;border-radius:7px;padding:4px">` : ''}
     <div class="check-grid"><label class="check-line"><input type="checkbox" id="edit-preset-enabled" ${preset?.enabled !== false ? 'checked' : ''}> Preset disponibile nel menu</label></div>
-    <p class="hint">Ogni preset mantiene la propria disposizione dei pad. I file e le playlist sono condivisi nella libreria audio locale.</p>
+    <p class="hint">I nuovi preset vengono creati vuoti: attiva MODIFICA nella soundboard e usa NUOVO PAD per aggiungere soltanto i pulsanti che ti servono. I file e le playlist sono condivisi nella libreria audio locale.</p>
     <input id="preset-logo-data" type="hidden" value="${escapeHtml(preset?.logoData || '')}">
   `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-preset">SALVA PRESET</button>'});
   $('#choose-preset-logo', modal).addEventListener('click', () => {
@@ -824,8 +821,7 @@ function openPresetEditor(presetId = '') {
         else preset.enabled = true;
       }
     } else {
-      const buttons = Array.from({length: STANDARD_BUTTONS}, (_, i) => defaultButton(i + 1));
-      const created = {id: uid('preset'), ...data, background: 'court', buttons};
+      const created = {id: uid('preset'), ...data, background: 'court', allowEmptyPads: true, buttons: []};
       state.presets.push(created); state.activePresetId = created.id;
     }
     await persist(); closeModal(); renderAll(); toast('Preset salvato.', 'success');
@@ -851,11 +847,9 @@ function openPluginsManager() {
   const modal = openModal('Plugin e widget', `
     <div class="modal-note">I widget vengono visualizzati nella colonna laterale quando lo spazio è disponibile. Alcune funzionalità web possono dipendere dal sito incorporato.</div>
     <div class="plugin-grid">
-      <button class="plugin-tile ${p.meter ? 'selected' : ''}" data-plugin="meter"><span class="plugin-symbol">▥</span><span><strong>Audio output meter</strong><small>Livello audio in uscita</small></span></button>
       <button class="plugin-tile ${p.browser ? 'selected' : ''}" data-plugin="browser"><span class="plugin-symbol">◎</span><span><strong>Mini web browser</strong><small>Pagina web personalizzata</small></span></button>
       <button class="plugin-tile ${p.notes ? 'selected' : ''}" data-plugin="notes"><span class="plugin-symbol">✎</span><span><strong>Notepad</strong><small>Appunti rapidi per la partita</small></span></button>
       <button class="plugin-tile ${p.image ? 'selected' : ''}" data-plugin="image"><span class="plugin-symbol">▧</span><span><strong>Immagine personalizzata</strong><small>Logo o grafica evento</small></span></button>
-      <button class="plugin-tile ${p.gain ? 'selected' : ''}" data-plugin="gain"><span class="plugin-symbol">◖</span><span><strong>Live gain control</strong><small>Volume master in tempo reale</small></span></button>
     </div>
     <p class="hint" style="margin-top:12px">Nota: i browser Android non consentono a una PWA di silenziare la suoneria o i suoni di sistema; questa funzione richiede un'app nativa con autorizzazioni specifiche.</p>
   `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button><button class="btn btn-primary" id="save-plugins">APPLICA</button>'});
@@ -969,7 +963,7 @@ function normalizeAudioMatchPath(value) {
 function allSportsAudioGroups() {
   const groups = new Map();
   for (const track of state.tracks || []) {
-    if (!track.missing) continue;
+    if (!track.missing || !trackIsAssigned(track.id)) continue;
     if (!groups.has(track.audioKey)) groups.set(track.audioKey, {audioKey: track.audioKey, sourcePath: track.sourcePath || '', filename: track.sourceBasename || track.originalName || track.title, tracks: []});
     groups.get(track.audioKey).tracks.push(track);
   }
@@ -980,7 +974,9 @@ function updateAllSportsLinkerModal(modal) {
   const groups = allSportsAudioGroups();
   const linked = modal.querySelector('#allsports-linked-count');
   const list = modal.querySelector('#allsports-missing-list');
-  if (linked) linked.textContent = `${state.tracks.length - state.tracks.filter((t) => t.missing).length} varianti collegate · ${groups.length} file fisici ancora da collegare`;
+  const requiredTracks = (state.tracks || []).filter((track) => trackIsAssigned(track.id));
+  const linkedVariants = requiredTracks.filter((track) => !track.missing).length;
+  if (linked) linked.textContent = `${linkedVariants} varianti collegate · ${groups.length} file fisici ancora necessari`;
   if (list) list.innerHTML = groups.slice(0, 8).map((item) => `<div class="track-pick"><span>${escapeHtml(item.filename)}</span><small>${escapeHtml(item.sourcePath.replace('/storage/emulated/0/', ''))}</small></div>`).join('') + (groups.length > 8 ? `<div class="hint">…e altri ${groups.length - 8} file</div>` : '');
   const done = groups.length === 0;
   const complete = modal.querySelector('#allsports-link-complete');
@@ -1044,7 +1040,9 @@ async function linkAllSportsAudioFiles(fileList, sourceRoot = '') {
     try {
       await dbPut('audio', file, group.audioKey);
       const duration = await readDurationFallback(file);
-      for (const track of group.tracks) {
+      // Aggiorna anche eventuali varianti dello stesso file fisico (stesso audioKey),
+      // così i diversi tagli dello stesso brano condividono un solo file locale.
+      for (const track of (state.tracks || []).filter((item) => item.audioKey === group.audioKey)) {
         track.missing = false;
         track.size = file.size;
         track.type = file.type || track.type || 'audio/*';
@@ -1084,6 +1082,7 @@ async function importAllSportsConfig(file) {
     state.queue = [];
     state.tracks.forEach((track) => { track.missing = true; track.size = 0; track.duration = 0; delete track._buffer; });
     if (!state.presets.some((preset) => preset.id === state.activePresetId)) state.activePresetId = state.presets[0].id;
+    await migrateCleanSoundboard();
     await persist();
     closeModal();
     renderAll();
@@ -1126,15 +1125,11 @@ function bindEvents() {
   $('#track-search').addEventListener('input', renderLibrary);
   $('#master-volume').addEventListener('input', (event) => {
     state.settings.masterVolume = Number(event.target.value); updateMasterGain();
-    $('#live-gain') && ($('#live-gain').value = event.target.value);
-    $('#live-gain-label') && ($('#live-gain-label').textContent = `${event.target.value}%`);
     persist();
   });
   $('#mute-toggle').addEventListener('click', () => { state.settings.muted = !state.settings.muted; updateMasterGain(); persist(); });
   $('#fade-all').addEventListener('click', fadeAll);
   $('#edit-toggle').addEventListener('click', () => { editMode = !editMode; renderBoard(); toast(editMode ? 'Modifica attiva: configura e trascina i pad.' : 'Modalità presentazione attiva.'); });
-  $('#screen-lock').addEventListener('click', () => $('#lock-screen').classList.remove('hidden'));
-  $('#unlock-screen').addEventListener('click', () => $('#lock-screen').classList.add('hidden'));
   $('#settings-button').addEventListener('click', openSettings);
   $('#create-playlist').addEventListener('click', () => openPlaylistEditor());
   $('#create-preset').addEventListener('click', () => openPresetEditor());
@@ -1247,6 +1242,88 @@ async function switchPreset(direction) {
   state.activePresetId = next.id; await persist(); renderAll();
 }
 
+async function migrateCleanSoundboard() {
+  let changed = false;
+  state.presets ||= [];
+  state.playlists ||= [];
+  state.tracks ||= [];
+  // L'utente ha scelto di eliminare Natale: se una vecchia copia è ancora
+  // presente nel database, la rimuoviamo insieme al riferimento del relativo pad.
+  const christmas = state.playlists.filter((playlist) => String(playlist.name || '').trim().toLowerCase() === 'natale');
+  const christmasIds = new Set(christmas.map((playlist) => playlist.id));
+  if (christmas.length) {
+    state.playlists = state.playlists.filter((playlist) => !christmasIds.has(playlist.id));
+    changed = true;
+  }
+  for (const preset of state.presets) {
+    const before = (preset.buttons || []).length;
+    preset.buttons = (preset.buttons || []).filter((button) => {
+      const referencesDeletedChristmas = button.sourceType === 'playlist' && christmasIds.has(button.sourceId);
+      const orphanedPlaylist = button.sourceType === 'playlist' && !state.playlists.some((playlist) => playlist.id === button.sourceId);
+      const obsoleteNatalePad = String(button.label || '').trim().toLowerCase() === 'natale' && (referencesDeletedChristmas || !button.sourceId || orphanedPlaylist);
+      return !referencesDeletedChristmas && !orphanedPlaylist && !obsoleteNatalePad;
+    });
+    if (preset.buttons.length !== before) changed = true;
+  }
+  if (changed) await persist();
+}
+
+async function migrateUnifiedMainPresetV14() {
+  state.settings.migrations ||= {};
+  if (state.settings.migrations.unifiedMainPresetV14) return;
+
+  const normalizedName = (value) => String(value || '').trim().toLocaleLowerCase('it-IT');
+  const volleyPreset = state.presets.find((preset) => normalizedName(preset.name) === 'volley');
+  let mainPreset = state.presets.find((preset) => normalizedName(preset.name) === 'principale');
+  if (!mainPreset) {
+    mainPreset = state.presets.find((preset) => preset !== volleyPreset && normalizedName(preset.name) !== 'buon compleanno') || null;
+  }
+  if (!mainPreset) {
+    const buttons = Array.from({length: STANDARD_BUTTONS}, (_, index) => defaultButton(index + 1));
+    mainPreset = {id: uid('preset'), name: 'Principale', titleColor: '#f2f5f8', theme: '#182838', background: 'court', enabled: true, buttons};
+    state.presets.unshift(mainPreset);
+  }
+  mainPreset.buttons ||= [];
+
+  if (volleyPreset && volleyPreset.id !== mainPreset.id) {
+    const configuredVolleyPads = (volleyPreset.buttons || []).filter((button) => button && button.sourceType && button.sourceId);
+    const existingIds = new Set(state.presets.filter((preset) => preset.id !== volleyPreset.id).flatMap((preset) => (preset.buttons || []).map((button) => button.id)));
+    let nextSlot = Math.max(0, ...mainPreset.buttons.map((button) => Number(button.slot) || 0)) + 1;
+    for (const originalButton of configuredVolleyPads) {
+      const button = {...originalButton, slot: nextSlot++};
+      if (existingIds.has(button.id)) button.id = uid('pad');
+      existingIds.add(button.id);
+      mainPreset.buttons.push(button);
+    }
+    if (state.activePresetId === volleyPreset.id) state.activePresetId = mainPreset.id;
+    state.presets = state.presets.filter((preset) => preset.id !== volleyPreset.id);
+  }
+
+  // Pre-create the empty birthday preset, with no standard or custom pads.
+  let birthdayPreset = state.presets.find((preset) => normalizedName(preset.name) === 'buon compleanno');
+  if (!birthdayPreset) {
+    birthdayPreset = {
+      id: uid('preset'), name: 'Buon Compleanno', titleColor: '#f2f5f8', theme: '#38243f',
+      background: 'court', logoData: '', enabled: true, allowEmptyPads: true, buttons: []
+    };
+    state.presets.push(birthdayPreset);
+  } else {
+    birthdayPreset.allowEmptyPads = true;
+    birthdayPreset.buttons ||= [];
+  }
+
+  // The main preset remains the default board; Birthday is available from the preset selector.
+  if (!state.presets.some((preset) => preset.id === state.activePresetId) || state.activePresetId === birthdayPreset.id) {
+    state.activePresetId = mainPreset.id;
+  }
+  state.settings.plugins ||= {};
+  state.settings.plugins.meter = false;
+  state.settings.plugins.gain = false;
+  state.settings.migrations.unifiedMainPresetV14 = true;
+  await persist();
+  console.info(`CourtSide v1.4 migration complete: merged ${volleyPreset ? 'Volley preset' : 'no legacy Volley preset'}; Birthday preset ready.`);
+}
+
 async function initialize() {
   try {
     db = await openDatabase();
@@ -1254,9 +1331,11 @@ async function initialize() {
     if (!state.presets?.length) state = freshState();
     state.settings = {...freshState().settings, ...(state.settings || {})};
     state.settings.plugins = {...freshState().settings.plugins, ...(state.settings.plugins || {})};
+    await migrateCleanSoundboard();
+    await migrateUnifiedMainPresetV14();
     state.presets.forEach((preset) => {
       preset.buttons ||= [];
-      for (let i = preset.buttons.length; i < STANDARD_BUTTONS; i++) preset.buttons.push(defaultButton(i + 1));
+      if (!preset.allowEmptyPads) for (let i = preset.buttons.length; i < STANDARD_BUTTONS; i++) preset.buttons.push(defaultButton(i + 1));
       preset.buttons.forEach((button, index) => { button.slot ??= index + 1; button.enabled ??= true; button.borderColor ||= '#405a73'; button.size ||= 'normal'; });
     });
     if (!state.presets.some((preset) => preset.id === state.activePresetId)) state.activePresetId = state.presets[0].id;

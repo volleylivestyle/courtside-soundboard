@@ -49,27 +49,19 @@
             <div class="storage-bar"><span id="storage-bar-fill"></span></div>
             <div class="storage-note" id="storage-note">I file restano sul dispositivo</div>
           </div>
-          <div class="version-note">COURTSIDE AUDIO <span>v1.2.0</span></div>
+          <div class="version-note">COURTSIDE AUDIO <span>v1.4.0</span></div>
         </div>
       </aside>
 
       <main class="main-content">
         <section id="view-board" class="view active">
-          <div class="page-heading board-heading">
-            <div class="heading-main">
-              <div id="preset-logo-container"></div>
-              <div class="eyebrow"><span class="live-dot"></span> LIVE CONTROL PANEL</div>
-              <h1 id="preset-title">Match Day</h1>
-              <p class="heading-subtitle">Tocca un pad per avviare. Tocca di nuovo per fermare.</p>
-            </div>
-            <div class="preset-switcher">
-              <button id="prev-preset" class="square-btn" title="Preset precedente">‹</button>
-              <select id="preset-select" aria-label="Seleziona preset"></select>
-              <button id="next-preset" class="square-btn" title="Preset successivo">›</button>
-            </div>
-          </div>
-
           <div class="control-deck">
+            <div class="preset-switcher" aria-label="Selettore preset">
+              <span class="preset-label">PRESET</span>
+              <button id="prev-preset" class="square-btn" title="Preset precedente" aria-label="Preset precedente">‹</button>
+              <select id="preset-select" aria-label="Seleziona preset"></select>
+              <button id="next-preset" class="square-btn" title="Preset successivo" aria-label="Preset successivo">›</button>
+            </div>
             <div class="control-group">
               <button id="edit-toggle" class="control-btn"><span class="control-icon">✎</span><span>MODIFICA</span></button>
               <button id="fade-all" class="control-btn fade-control"><span class="control-icon">◒</span><span>FADE OUT</span></button>
@@ -80,7 +72,6 @@
               <input id="master-volume" class="range range-master" type="range" min="0" max="100" value="100" aria-label="Volume generale">
             </div>
             <div class="deck-right">
-              <button id="screen-lock" class="control-btn"><span class="control-icon">▣</span><span>BLOCCA</span></button>
               <button id="add-audio-main" class="btn btn-primary"><span>＋</span> IMPORTA AUDIO</button>
             </div>
           </div>
@@ -134,7 +125,6 @@
     </div>
   </div>
 
-  <div id="lock-screen" class="lock-screen hidden"><div class="lock-card"><div class="lock-symbol">▣</div><div class="eyebrow">PRESENTATION MODE</div><h2>Schermata bloccata</h2><p>I controlli sono protetti da tocchi accidentali.</p><button id="unlock-screen" class="btn btn-primary">SBLOCCA</button></div></div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
   <div id="modal-root"></div>
   <input id="audio-file-picker" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.mp4" multiple hidden>

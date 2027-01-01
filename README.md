@@ -1,10 +1,25 @@
-# CourtSide Soundboard v1.2.0
+# CourtSide Soundboard 1.4.0
+
+## Novità di questa versione
+
+- I pad configurati del vecchio preset **Volley** vengono trasferiti automaticamente in **Principale**; il preset Volley viene rimosso.
+- Viene creato il preset **Buon Compleanno**, vuoto, senza pad preimpostati.
+- I nuovi preset creati dall'utente partono vuoti: i pad si aggiungono da **MODIFICA → NUOVO PAD**.
+- Il selettore **PRESET** resta disponibile nella barra dei comandi; il titolo separato del preset viene rimosso per recuperare spazio verticale.
+- Rimossi il comando **BLOCCA** e i widget **Output Meter** e **Live Gain**. Il volume master e i controlli di guadagno per singola traccia/pad restano disponibili.
+- L'aggiornamento conserva i dati locali e i file audio già presenti nel database del dispositivo. Non disinstallare l'app e non cancellare i dati del sito.
+
+> Alla prima apertura della 1.4.0, la migrazione viene eseguita una sola volta nel database locale. Prima dell'aggiornamento è comunque consigliato esportare un backup da **Backup / Ripristino**.
+
+---
+
+# CourtSide Soundboard v1.4.0
 
 Soundboard sportiva installabile su smartphone e tablet Android. È una Progressive Web App (PWA), non un APK nativo. L'app funziona localmente nel browser e non invia la libreria audio a un server.
 
 ## Funzioni incluse
 
-- 40 pad standard per preset, più pad personalizzati; sui telefoni vengono mostrati inizialmente 21 pad per ridurre lo scorrimento, con comando per visualizzarne 40.
+- Il preset Principale conserva i pad standard e personalizzati importati da All-Sports; il preset Buon Compleanno e i nuovi preset partono vuoti. I pad si aggiungono soltanto su richiesta in modalità MODIFICA.
 - Pad associabili a una traccia o a una playlist; nome e colore personalizzabili.
 - Modalità presentazione e modifica; riordino drag-and-drop; pad larghi/grandi.
 - Riproduzione di più pad contemporaneamente, stop, pausa/ripresa con pressione prolungata.
@@ -14,8 +29,8 @@ Soundboard sportiva installabile su smartphone e tablet Android. È una Progress
 - Playlist fino a 500 tracce, con shuffle e ripetizione/continuità.
 - Coda di riproduzione, monitoraggio dei pad utilizzati e reset statistiche.
 - Preset multipli, clonazione, titolo/colore personalizzati e logo.
-- Widget: misuratore audio, mini web view, note, immagine personalizzata e controllo gain.
-- Blocco touch dell'interfaccia, indicatore rete/batteria quando supportato.
+- Widget opzionali: mini web view, note e immagine personalizzata. L’interfaccia principale mantiene il controllo volume master.
+- Indicatore rete/batteria quando supportato; non è presente il comando di blocco touch.
 - Backup completo JSON con preset, playlist, impostazioni e file audio incorporati.
 - Importazione di una configurazione convertita da All-Sports Soundboard Pro XML, con collegamento automatico ai file originali selezionando cartelle o file multipli.
 - Guadagno individuale del pad, applicato in combinazione con il guadagno della traccia.
@@ -51,9 +66,9 @@ La decodifica dei formati audio dipende dal browser/dispositivo: MP3 e WAV sono 
 
 I dati audio non vengono caricati su GitHub: sono copiati nell’archivio IndexedDB locale del dispositivo. Per i nomi duplicati è necessario selezionare la cartella che conserva i percorsi interni, non i singoli file.
 
-## Verifiche eseguite nella build v1.2.0
+## Verifiche eseguite nella build v1.4.0
 
-- Apertura dell’interfaccia e rendering di 40 pad su viewport tablet/desktop.
+- Apertura dell’interfaccia e rendering di pad su viewport tablet/desktop.
 - Rendering predefinito di 21 pad su viewport smartphone e passaggio a 40.
 - Import di un WAV, associazione del file a un pad, avvio audio e dissolvenza.
 - Apertura degli editor per pad e playlist; assenza di errori JavaScript nei flussi testati.
@@ -68,6 +83,15 @@ I dati audio non vengono caricati su GitHub: sono copiati nell’archivio Indexe
 - Esporta un backup prima di cancellare i dati del browser o trasferire l'app.
 
 
-## Interfaccia v1.2.0
+## Interfaccia v1.4.0
 
 La schermata soundboard è stata ridisegnata prendendo come riferimento l'organizzazione visiva di All-Sports Soundboard Pro: intestazione compatta, comandi principali, pulsanti colorati lucidi in griglia, e widget audio sotto la barra dei controlli. I colori sono assegnati automaticamente ai pulsanti che nell'XML usavano il colore predefinito; i colori personalizzati espliciti vengono mantenuti.
+
+
+## Pulizia soundboard v1.4.0
+
+- La soundboard mostra solo i pad con una traccia o una playlist valida; gli slot vuoti non occupano più spazio.
+- I pad disattivati non compaiono in presentazione. Restano accessibili in modalità MODIFICA per poterli riattivare.
+- La playlist Natale viene rimossa automaticamente dal database locale, se ancora presente, insieme al suo pulsante personalizzato.
+- I file audio mancanti vengono richiesti solo quando sono necessari a un pad attivo o a una playlist ancora presente. Le tracce non utilizzate restano nella libreria e non vengono cancellate.
+- La migrazione si applica al database locale esistente: non è necessario reimportare gli XML né cancellare i dati dell'app.
