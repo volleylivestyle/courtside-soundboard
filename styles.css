@@ -174,3 +174,39 @@ html,body{background:#242a2f;color:#f5f6f7}
   #app[data-active-view="board"] .control-deck .preset-switcher select{min-width:85px;max-width:112px}
   #app[data-active-view="board"] .control-deck .control-btn{min-width:43px}
 }
+
+
+/* CourtSide 1.6.0 — separate single-track and playlist pad groups */
+#app[data-active-view="board"] .sound-pad.track-pad{border-color:#d7ad45!important;box-shadow:inset 0 1px 1px rgba(255,255,255,.55),0 2px 3px rgba(0,0,0,.42),inset 0 0 0 1px rgba(215,173,69,.22)}
+#app[data-active-view="board"] .sound-pad.playlist-pad{border-color:#58a9df!important;box-shadow:inset 0 1px 1px rgba(255,255,255,.55),0 2px 3px rgba(0,0,0,.42),inset 0 0 0 1px rgba(88,169,223,.22)}
+#app[data-active-view="board"] .sound-pad.playlist-pad .pad-type{font-weight:1000;color:#153a55;background:rgba(222,242,255,.78);border-radius:4px;padding:2px 6px;letter-spacing:.8px}
+#app[data-active-view="board"] .sound-pad.track-pad .pad-type{font-weight:1000;color:#4f3d09;background:rgba(255,244,197,.8);border-radius:4px;padding:2px 6px;letter-spacing:.5px}
+#app[data-active-view="board"] .board-legend{display:none!important}
+.button-editor-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.playlist-add-audio-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0 8px}
+.playlist-add-audio-row .modal-subhead{margin:0}
+.btn-danger{height:32px;background:rgba(190,66,66,.12);border:1px solid rgba(220,95,95,.42);color:#ffaaa3;border-radius:8px;padding:0 12px;font-size:9px;font-weight:900;letter-spacing:.6px}
+.btn-danger:hover{background:rgba(190,66,66,.23);border-color:#e87979}
+@media(max-width:600px){.playlist-add-audio-row{align-items:flex-start;flex-direction:column}.button-editor-actions .small-btn{flex:1}}
+
+
+/* CourtSide 1.7.0 — presentation-mode long-press reorder gesture */
+.sound-pad.long-press-armed{
+  z-index:12;
+  outline:3px solid rgba(255,190,90,.98);
+  outline-offset:3px;
+  transform:scale(.985);
+  box-shadow:0 0 0 6px rgba(255,190,90,.16),0 12px 30px rgba(0,0,0,.4);
+}
+.sound-pad.drop-target{
+  outline:3px dashed #7de0b0;
+  outline-offset:3px;
+  filter:brightness(1.16);
+}
+.sound-pad.drop-target.drop-before{box-shadow:inset 4px 0 0 #7de0b0,0 0 0 3px rgba(125,224,176,.14)}
+.sound-pad.drop-target.drop-after{box-shadow:inset -4px 0 0 #7de0b0,0 0 0 3px rgba(125,224,176,.14)}
+#board-hint{max-width:100%;line-height:1.35}
+@media (max-width:700px){
+  #board-hint{font-size:8px;letter-spacing:.55px}
+  .sound-pad.long-press-armed{outline-width:2px;outline-offset:2px}
+}

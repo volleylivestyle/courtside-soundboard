@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.7.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -112,6 +112,119 @@ function allButtons() { return activePreset()?.buttons || []; }
 function getTrack(id) { return state.tracks.find((track) => track.id === id); }
 function getPlaylist(id) { return state.playlists.find((playlist) => playlist.id === id); }
 function getButton(id) { return activePreset()?.buttons.find((button) => button.id === id) || state.presets.flatMap((preset) => preset.buttons || []).find((button) => button.id === id) || tempButtons.get(id); }
+function sortPresetButtonsByType(preset) {
+  if (!preset || !Array.isArray(preset.buttons)) return false;
+  const before = preset.buttons;
+  const ordered = [
+    ...before.filter((button) => button.sourceType !== 'playlist'),
+    ...before.filter((button) => button.sourceType === 'playlist')
+  ];
+  const changed = ordered.some((button, index) => button.id !== before[index]?.id);
+  if (changed) preset.buttons = ordered;
+  return changed;
+}
+async function reorderPadByLongPress(sourceId, targetId, targetAfter = false) {
+  const preset = activePreset();
+  if (!preset || sourceId === targetId) return false;
+  const source = preset.buttons.find((button) => button.id === sourceId);
+  const target = preset.buttons.find((button) => button.id === targetId);
+  if (!source || !target) return false;
+
+  // Keep the two permanent groups: individual tracks first, LIST buttons last.
+  const tracks = preset.buttons.filter((button) => button.sourceType !== 'playlist');
+  const lists = preset.buttons.filter((button) => button.sourceType === 'playlist');
+  const isList = source.sourceType === 'playlist';
+  const group = isList ? lists : tracks;
+  const targetIsList = target.sourceType === 'playlist';
+  const from = group.findIndex((button) => button.id === sourceId);
+  if (from < 0) return false;
+
+  let insertion;
+  if (isList && !targetIsList) {
+    // Dropping a LIST button over a song moves it to the start of the LIST group.
+    insertion = 0;
+  } else if (!isList && targetIsList) {
+    // Dropping a song over a LIST button moves it to the end of the song group.
+    insertion = tracks.length;
+  } else {
+    const targetIndex = group.findIndex((button) => button.id === targetId);
+    if (targetIndex < 0) return false;
+    insertion = targetIndex + (targetAfter ? 1 : 0);
+  }
+
+  const [moved] = group.splice(from, 1);
+  if (from < insertion) insertion -= 1;
+  insertion = Math.max(0, Math.min(insertion, group.length));
+  group.splice(insertion, 0, moved);
+  preset.buttons = [...tracks, ...lists];
+  preset.buttons.forEach((button, index) => { button.slot = index + 1; });
+  await persist();
+  renderBoard();
+  return true;
+}
+
+function presetContainingButton(buttonId) {
+  return state.presets.find((preset) => (preset.buttons || []).some((button) => button.id === buttonId));
+}
+function applyButtonEditorForm(button, modal) {
+  const type = $('#edit-pad-type', modal).value;
+  const sourceId = type === 'track' ? $('#edit-pad-track', modal).value : type === 'playlist' ? $('#edit-pad-playlist', modal).value : '';
+  if (type && !sourceId) {
+    toast('Seleziona una traccia o una playlist.', 'error');
+    return false;
+  }
+  button.label = $('#edit-pad-label', modal).value.trim();
+  button.sourceType = type;
+  button.sourceId = sourceId;
+  button.borderColor = $('#edit-pad-color', modal).value;
+  button.size = $('#edit-pad-size', modal).value;
+  button.gain = Math.max(0, Math.min(2, Number($('#edit-pad-gain', modal)?.value ?? 100) / 100));
+  button.stopFade = Math.max(0, Number($('#edit-pad-stop-fade', modal).value) || 0);
+  button.enabled = $('#edit-pad-enabled', modal).checked;
+  button.tracked = $('#edit-pad-tracked', modal).checked;
+  button.repeat = $('#edit-pad-repeat', modal).checked;
+  button.shuffle = $('#edit-pad-shuffle', modal).checked;
+  button.continuous = $('#edit-pad-continuous', modal).checked;
+  button.fadeOnStop = $('#edit-pad-fade-stop', modal).checked;
+  button.preventReclick = $('#edit-pad-prevent', modal).checked;
+  button.reclickDelay = Math.max(0, Math.min(5000, Number($('#edit-pad-delay', modal).value) || 0));
+  return true;
+}
+async function deletePad(buttonId) {
+  const preset = presetContainingButton(buttonId);
+  const button = preset?.buttons.find((item) => item.id === buttonId);
+  if (!preset || !button) return;
+  const title = button.label || (button.sourceType === 'playlist' ? getPlaylist(button.sourceId)?.name : getTrack(button.sourceId)?.title) || `Pad ${button.slot || ''}`;
+  if (!await confirmDialog('Eliminare questo tasto?', `Verrà eliminato il pulsante “${title}” dal preset. I brani e le playlist associati resteranno nella libreria.`)) return;
+  const channel = players.get(buttonId);
+  if (channel) stopChannel(channel, 0);
+  preset.buttons = preset.buttons.filter((item) => item.id !== buttonId);
+  state.queue = state.queue.filter((item) => item.buttonId !== buttonId);
+  await persist();
+  closeModal();
+  renderAll();
+  toast('Tasto eliminato.', 'success');
+}
+async function duplicatePad(buttonId) {
+  const preset = presetContainingButton(buttonId);
+  const button = preset?.buttons.find((item) => item.id === buttonId);
+  if (!preset || !button) return;
+  const copy = clone(button);
+  copy.id = uid('pad');
+  copy.slot = Math.max(0, ...preset.buttons.map((item) => Number(item.slot) || 0)) + 1;
+  copy.custom = true;
+  copy.label = `${button.label || `PAD ${button.slot || ''}`} (copia)`.trim();
+  copy.usedCount = 0;
+  copy.lastUsed = null;
+  preset.buttons.push(copy);
+  sortPresetButtonsByType(preset);
+  await persist();
+  closeModal();
+  renderAll();
+  openButtonEditor(copy.id);
+  toast('Tasto duplicato. Modifica la copia e salvala.');
+}
+
 function trackIsAssigned(trackId) {
   // Un audio è necessario se è usato da un pad attivo oppure da una playlist
   // ancora presente. I pad disattivati restano recuperabili in MODIFICA, ma
@@ -412,6 +525,7 @@ function renderBoard() {
   $('.control-deck').style.background = `linear-gradient(110deg,${hexToRgba(preset.theme || '#182838', .84)},#192636)`;
   $('.control-deck').style.borderColor = hexToRgba(preset.theme || '#405a73', .95);
   const grid = $('#soundboard-grid');
+  if (sortPresetButtonsByType(preset)) persist();
   const buttons = preset.buttons || [];
   // Mostra solo pad realmente configurati. I pad disattivati restano visibili
   // in MODIFICA per poterli riattivare, ma non occupano spazio in presentazione.
@@ -443,19 +557,19 @@ function renderBoard() {
     const usesDefaultTheme = !button.borderColor || ['#405a73','#405A73','#182838','#000000','#000'].includes(rawBorder);
     const border = usesDefaultTheme ? defaultPalette[((Math.max(1, Number(button.slot || index + 1)) - 1) % defaultPalette.length)] : rawBorder;
     const alpha = (state.settings.buttonTransparency ?? 100) / 100;
-    const classes = ['sound-pad', playing ? 'playing' : '', button.usedCount ? 'tracked' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : '', disabled ? 'disabled-pad' : ''].filter(Boolean).join(' ');
+    const classes = ['sound-pad', button.sourceType === 'playlist' ? 'playlist-pad' : (button.sourceType === 'track' ? 'track-pad' : 'unassigned-pad'), playing ? 'playing' : '', button.usedCount ? 'tracked' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : '', disabled ? 'disabled-pad' : ''].filter(Boolean).join(' ');
     const sourceState = disabled ? 'DISATTIVATO' : (track?.missing ? 'FILE DA COLLEGARE' : (playlist ? 'PLAYLIST' : 'AUDIO TRACK'));
     return `<div class="${classes}" role="button" tabindex="0" data-pad-id="${button.id}" draggable="${editMode}" style="--pad-border:${hexToRgba(border,alpha)};--pad-bg:${hexToRgba(border,Math.min(.92, .76 * alpha))}" aria-label="${escapeHtml(title)}">
       <div class="pad-top"><span class="pad-index">${String(button.slot || index + 1).padStart(2, '0')}</span>${button.tracked && button.usedCount ? `<span class="pad-uses">${button.usedCount}× USED</span>` : ''}${playing ? '<span class="pad-state">PLAYING</span>' : (disabled ? '<span class="pad-state">DISABLED</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : ''))}</div>
       ${editMode ? `<button type="button" class="pad-menu" data-pad-menu="${button.id}" aria-label="Modifica pad">⋮</button>` : ''}
       <div><div class="pad-name">${escapeHtml(title)}</div><div class="pad-source">${escapeHtml(sourceLabel)}</div></div>
-      <div class="pad-bottom"><span class="pad-type">${sourceState}</span><span class="pad-play">${playing ? 'Ⅱ' : (channel?.paused ? '▶' : '▶')}</span></div>
+      <div class="pad-bottom"><span class="pad-type">${playlist ? 'LIST' : (track ? 'BRANO' : sourceState)}</span><span class="pad-play">${playing ? 'Ⅱ' : (channel?.paused ? '▶' : '▶')}</span></div>
     </div>`;
   }).join('') + (editMode ? `<button class="sound-pad empty" type="button" data-add-custom-pad><div class="pad-top"><span class="pad-index">＋</span></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi pulsante personalizzato</div></div><div class="pad-bottom"><span class="pad-type">CUSTOM</span><span class="pad-play">＋</span></div></button>` : '');
   $('#edit-toggle').classList.toggle('fade-control', editMode);
   $('#edit-toggle').innerHTML = `<span class="control-icon">${editMode ? '✓' : '✎'}</span><span>${editMode ? 'FINE MODIFICA' : 'MODIFICA'}</span>`;
   const disabledCount = configuredButtons.filter((button) => button.enabled === false).length;
-  $('#board-hint').textContent = `${visibleButtons.length} / ${configuredButtons.length} PAD MOSTRATI · ${editMode && disabledCount ? `${disabledCount} DISATTIVATI` : (editMode ? 'MODIFICA' : 'PRESENTAZIONE')}`;
+  $('#board-hint').textContent = `${visibleButtons.length} / ${configuredButtons.length} PAD · ${editMode ? 'TOCCA PER CONFIGURARE' : 'TOCCA PER RIPRODURRE · TIENI PREMUTO E TRASCINA PER SPOSTARE'}`;
   renderPresetSelect();
 }
 
@@ -548,37 +662,44 @@ function renderAll() {
   renderBoard(); renderLibrary(); renderPlaylists(); renderPresets(); renderNowPlaying(); renderPlugins(); renderStatus(); updateMasterGain();
 }
 
-function importFiles(files) {
-  const accepted = [...files].filter((file) => file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|mp4)$/i.test(file.name));
-  if (!accepted.length) return toast('Nessun file audio supportato selezionato.', 'error');
-  const pending = accepted.slice(0, 500);
-  let imported = 0;
-  (async () => {
-    for (const file of pending) {
+async function importFiles(files, options = {}) {
+  const accepted = [...(files || [])].filter((file) => file.type?.startsWith('audio/') || /\.(mp3|wav|m4a|aac|mp4)$/i.test(file.name));
+  if (!accepted.length) {
+    if (options.notify !== false) toast('Nessun file audio supportato selezionato.', 'error');
+    return [];
+  }
+  const pending = accepted.slice(0, Math.max(0, 500 - state.tracks.length));
+  const importedIds = [];
+  for (const file of pending) {
+    try {
+      const audioKey = uid('audio');
+      await dbPut('audio', file, audioKey);
+      let duration = 0;
       try {
-        const audioKey = uid('audio');
-        await dbPut('audio', file, audioKey);
-        let duration = 0;
-        try {
-          const bytes = await file.arrayBuffer();
-          const ctx = initAudio();
-          const decoded = await ctx.decodeAudioData(bytes.slice(0));
-          duration = decoded.duration;
-        } catch {
-          duration = await readDurationFallback(file);
-        }
-        state.tracks.push({
-          id: uid('track'), audioKey, title: file.name.replace(/\.[^.]+$/, ''),
-          originalName: file.name, size: file.size, type: file.type || 'audio/*',
-          duration, trimStart: 0, trimEnd: duration || null, fadeIn: 0, fadeOut: 0,
-          gain: 1, tags: []
-        });
-        imported++;
-        if (imported % 5 === 0) toast(`${imported} file importati…`);
-      } catch (error) { toast(`Errore su ${file.name}: ${error.message}`, 'error'); }
+        const bytes = await file.arrayBuffer();
+        const ctx = initAudio();
+        const decoded = await ctx.decodeAudioData(bytes.slice(0));
+        duration = decoded.duration;
+      } catch {
+        duration = await readDurationFallback(file);
+      }
+      const track = {
+        id: uid('track'), audioKey, title: file.name.replace(/\.[^.]+$/, ''),
+        originalName: file.name, size: file.size, type: file.type || 'audio/*',
+        duration, trimStart: 0, trimEnd: duration || null, fadeIn: 0, fadeOut: 0,
+        gain: 1, tags: []
+      };
+      state.tracks.push(track);
+      importedIds.push(track.id);
+      if (importedIds.length % 5 === 0 && options.notify !== false) toast(`${importedIds.length} file importati…`);
+    } catch (error) {
+      toast(`Errore su ${file.name}: ${error.message}`, 'error');
     }
-    await persist(); renderAll(); toast(`${imported} file audio importati.`, 'success');
-  })();
+  }
+  await persist();
+  if (options.render !== false) renderAll();
+  if (options.notify !== false) toast(`${importedIds.length} file audio importati.`, 'success');
+  return importedIds;
 }
 function readDurationFallback(file) {
   return new Promise((resolve) => {
@@ -601,7 +722,7 @@ async function previewTrack(trackId) {
   } catch (error) { toast(error.message, 'error'); }
 }
 
-function openTrackEditor(trackId) {
+function openTrackEditor(trackId, returnToButtonId = '') {
   const track = getTrack(trackId);
   if (!track) return;
   const end = track.trimEnd == null ? track.duration : track.trimEnd;
@@ -621,7 +742,8 @@ function openTrackEditor(trackId) {
       <div class="field full"><label>GUADAGNO TRACCIA · 0–200%</label><div class="range-line"><input id="edit-track-gain" type="range" min="0" max="200" value="${Math.round((track.gain ?? 1) * 100)}"><output id="edit-track-gain-label">${Math.round((track.gain ?? 1) * 100)}%</output></div></div>
     </div>
     <p class="hint">I punti di taglio e le dissolvenze sono applicati in riproduzione, senza modificare il file originale. Il guadagno può superare il 100%: usa valori alti con attenzione per evitare distorsione.</p>
-  `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-track-edit">SALVA MODIFICHE</button>'});
+  `, {footerHtml: '<button class="btn btn-quiet" id="cancel-track-edit">ANNULLA</button><button class="btn btn-primary" id="save-track-edit">SALVA MODIFICHE</button>'});
+  $('#cancel-track-edit', modal).addEventListener('click', () => { closeModal(); if (returnToButtonId) openButtonEditor(returnToButtonId); });
   const gain = $('#edit-track-gain', modal);
   gain.addEventListener('input', () => $('#edit-track-gain-label', modal).textContent = `${gain.value}%`);
   $('#save-track-edit', modal).addEventListener('click', async () => {
@@ -636,6 +758,7 @@ function openTrackEditor(trackId) {
     track.gain = Math.max(0, Math.min(2, Number(gain.value) / 100));
     delete track._buffer;
     await persist(); closeModal(); renderAll(); toast('Traccia aggiornata.', 'success');
+    if (returnToButtonId) openButtonEditor(returnToButtonId);
   });
 }
 async function deleteTrack(trackId) {
@@ -662,66 +785,81 @@ function openButtonEditor(buttonId) {
   const button = getButton(buttonId);
   if (!button) return;
   const currentSource = button.sourceId || '';
-  const modal = openModal(button.custom ? 'Configura pad personalizzato' : `Configura pad ${String(button.slot).padStart(2, '0')}`, `
-    <div class="field"><label>NOME DEL PULSANTE</label><input id="edit-pad-label" maxlength="55" value="${escapeHtml(button.label)}" placeholder="es. Ingresso squadra"></div>
+  const modal = openModal(button.custom ? 'Configura tasto personalizzato' : `Configura tasto ${String(button.slot).padStart(2, '0')}`, `
+    <div class="field"><label>NOME DEL TASTO</label><input id="edit-pad-label" maxlength="55" value="${escapeHtml(button.label)}" placeholder="es. Ingresso squadra"></div>
     <div class="form-grid">
-      <div class="field"><label>TIPO DI CONTENUTO</label><select id="edit-pad-type"><option value="">Nessuno</option><option value="track" ${button.sourceType === 'track' ? 'selected' : ''}>Traccia audio</option><option value="playlist" ${button.sourceType === 'playlist' ? 'selected' : ''}>Playlist</option></select></div>
+      <div class="field"><label>TIPO DI CONTENUTO</label><select id="edit-pad-type"><option value="">Nessuno</option><option value="track" ${button.sourceType === 'track' ? 'selected' : ''}>Brano singolo</option><option value="playlist" ${button.sourceType === 'playlist' ? 'selected' : ''}>Playlist</option></select></div>
       <div class="field"><label>COLORE BORDO</label><input id="edit-pad-color" type="color" value="${escapeHtml(button.borderColor || '#405a73')}"></div>
-      <div class="field full" id="pad-track-field"><label>TRACCIA AUDIO</label><select id="edit-pad-track"><option value="">Seleziona una traccia…</option>${state.tracks.map((track) => `<option value="${track.id}" ${button.sourceType === 'track' && currentSource === track.id ? 'selected' : ''}>${escapeHtml(track.title)}</option>`).join('')}</select></div>
-      <div class="field full" id="pad-playlist-field"><label>PLAYLIST</label><select id="edit-pad-playlist"><option value="">Seleziona una playlist…</option>${state.playlists.map((playlist) => `<option value="${playlist.id}" ${button.sourceType === 'playlist' && currentSource === playlist.id ? 'selected' : ''}>${escapeHtml(playlist.name)} (${playlist.trackIds.length} tracce)</option>`).join('')}</select></div>
+      <div class="field full" id="pad-track-field">
+        <label>BRANO AUDIO</label>
+        <select id="edit-pad-track"><option value="">Seleziona un brano…</option>${state.tracks.map((track) => `<option value="${track.id}" ${button.sourceType === 'track' && currentSource === track.id ? 'selected' : ''}>${escapeHtml(track.title)}${track.missing ? ' · FILE DA COLLEGARE' : ''}</option>`).join('')}</select>
+        <div class="button-editor-actions"><button type="button" class="small-btn" id="edit-selected-track">MODIFICA BRANO</button><button type="button" class="small-btn" id="import-pad-track">IMPORTA / SOSTITUISCI BRANO</button></div>
+        <p class="hint">Modifica taglio, fade-in, fade-out e guadagno del brano senza uscire dal configuratore del tasto.</p>
+      </div>
+      <div class="field full" id="pad-playlist-field"><label>PLAYLIST</label><select id="edit-pad-playlist"><option value="">Seleziona una playlist…</option>${state.playlists.map((playlist) => `<option value="${playlist.id}" ${button.sourceType === 'playlist' && currentSource === playlist.id ? 'selected' : ''}>${escapeHtml(playlist.name)} (${playlist.trackIds.length} brani)</option>`).join('')}</select></div>
       <div class="field"><label>DIMENSIONE</label><select id="edit-pad-size"><option value="normal" ${button.size === 'normal' ? 'selected' : ''}>Standard</option><option value="wide" ${button.size === 'wide' ? 'selected' : ''}>Largo (2 colonne)</option><option value="large" ${button.size === 'large' ? 'selected' : ''}>Grande (2 × 2)</option></select></div>
-      <div class="field"><label>GUADAGNO PAD · 0–200%</label><div class="range-line"><input id="edit-pad-gain" type="range" min="0" max="200" value="${Math.round((button.gain ?? 1) * 100)}"><output id="edit-pad-gain-label">${Math.round((button.gain ?? 1) * 100)}%</output></div></div>
-      <div class="field"><label>FADE ON-STOP (secondi)</label><input id="edit-pad-stop-fade" type="number" min="0" max="15" step="0.1" value="${Number(button.stopFade ?? state.settings.stopFade)}"></div>
+      <div class="field"><label>GUADAGNO TASTO · 0–200%</label><div class="range-line"><input id="edit-pad-gain" type="range" min="0" max="200" value="${Math.round((button.gain ?? 1) * 100)}"><output id="edit-pad-gain-label">${Math.round((button.gain ?? 1) * 100)}%</output></div></div>
+      <div class="field"><label>DURATA FADE OUT ALLO STOP (secondi)</label><input id="edit-pad-stop-fade" type="number" min="0" max="15" step="0.1" value="${Number(button.stopFade ?? state.settings.stopFade)}"></div>
     </div>
-    <div class="modal-subhead">COMPORTAMENTO</div>
+    <div class="modal-subhead">COMPORTAMENTO DEL TASTO</div>
     <div class="check-grid">
-      <label class="check-line"><input type="checkbox" id="edit-pad-enabled" ${button.enabled ? 'checked' : ''}> Pulsante attivo</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-enabled" ${button.enabled !== false ? 'checked' : ''}> Tasto attivo</label>
       <label class="check-line"><input type="checkbox" id="edit-pad-tracked" ${button.tracked ? 'checked' : ''}> Traccia utilizzo</label>
       <label class="check-line"><input type="checkbox" id="edit-pad-repeat" ${button.repeat ? 'checked' : ''}> Ripeti / loop</label>
       <label class="check-line"><input type="checkbox" id="edit-pad-shuffle" ${button.shuffle ? 'checked' : ''}> Riproduzione casuale</label>
       <label class="check-line"><input type="checkbox" id="edit-pad-continuous" ${button.continuous ? 'checked' : ''}> Continua playlist</label>
-      <label class="check-line"><input type="checkbox" id="edit-pad-fade-stop" ${button.fadeOnStop ? 'checked' : ''}> Dissolvenza allo stop</label>
-      <label class="check-line"><input type="checkbox" id="edit-pad-prevent" ${button.preventReclick ? 'checked' : ''}> Proteggi da tocchi doppi</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-fade-stop" ${button.fadeOnStop !== false ? 'checked' : ''}> FADE OUT quando fermo questo tasto</label>
+      <label class="check-line"><input type="checkbox" id="edit-pad-prevent" ${button.preventReclick !== false ? 'checked' : ''}> Proteggi da tocchi doppi</label>
     </div>
     <div class="field" style="margin-top:12px"><label>INTERVALLO ANTI-DOPPIO TOCCO (ms)</label><input id="edit-pad-delay" type="number" min="0" max="5000" step="50" value="${button.reclickDelay || 850}"></div>
-    <p class="hint">Premi il pad per avviare o fermare. Tieni premuto per mettere in pausa/riprendere. In modalità Modifica puoi trascinare i pad per riordinarli.</p>
-  `, {footerHtml: `${button.sourceType && button.sourceId ? '<button class="btn btn-quiet modal-actions-left" id="queue-this-pad">AGGIUNGI ALLA CODA</button>' : ''}${button.custom ? '<button class="btn btn-quiet" id="delete-custom-pad">ELIMINA PAD</button>' : ''}<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-pad-edit">SALVA PAD</button>`});
+    <p class="hint">Il FADE OUT del tasto si applica quando lo fermi manualmente. Il fade-out del singolo brano a fine riproduzione si imposta in MODIFICA BRANO.</p>
+  `, {wide: true, footerHtml: `${button.sourceType && button.sourceId ? '<button class="btn btn-quiet modal-actions-left" id="queue-this-pad">AGGIUNGI ALLA CODA</button>' : ''}<button class="btn btn-quiet" id="duplicate-pad">DUPLICA TASTO</button><button class="btn btn-danger" id="delete-any-pad">ELIMINA TASTO</button><button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-pad-edit">SALVA TASTO</button>`});
   const typeSelect = $('#edit-pad-type', modal);
+  const trackSelect = $('#edit-pad-track', modal);
   const updateSourceFields = () => {
     $('#pad-track-field', modal).classList.toggle('hidden', typeSelect.value !== 'track');
     $('#pad-playlist-field', modal).classList.toggle('hidden', typeSelect.value !== 'playlist');
+    $('#edit-selected-track', modal).disabled = typeSelect.value !== 'track' || !trackSelect.value;
   };
-  typeSelect.addEventListener('change', updateSourceFields); updateSourceFields();
+  typeSelect.addEventListener('change', updateSourceFields);
+  trackSelect.addEventListener('change', updateSourceFields);
+  updateSourceFields();
   const padGain = $('#edit-pad-gain', modal);
   padGain?.addEventListener('input', () => { $('#edit-pad-gain-label', modal).textContent = `${padGain.value}%`; });
   $('#queue-this-pad', modal)?.addEventListener('click', () => { addToQueue(button.id); closeModal(); });
+  $('#edit-selected-track', modal).addEventListener('click', async () => {
+    if (typeSelect.value !== 'track' || !trackSelect.value) return toast('Seleziona prima un brano.', 'error');
+    if (!applyButtonEditorForm(button, modal)) return;
+    await persist();
+    closeModal();
+    openTrackEditor(button.sourceId, button.id);
+  });
+  $('#import-pad-track', modal).addEventListener('click', () => {
+    const picker = $('#pad-audio-file-picker');
+    picker.onchange = async (event) => {
+      const ids = await importFiles(event.target.files, {render: false, notify: false});
+      event.target.value = '';
+      if (ids.length) {
+        const added = ids.map((id) => getTrack(id)).filter(Boolean);
+        added.forEach((track) => trackSelect.add(new Option(track.title, track.id)));
+        typeSelect.value = 'track';
+        trackSelect.value = ids[0];
+        updateSourceFields();
+        toast(`${ids.length} brani aggiunti alla libreria. Premi SALVA TASTO per confermare l'associazione.`, 'success');
+        renderLibrary();
+      }
+    };
+    picker.click();
+  });
   $('#save-pad-edit', modal).addEventListener('click', async () => {
-    const type = typeSelect.value;
-    const sourceId = type === 'track' ? $('#edit-pad-track', modal).value : type === 'playlist' ? $('#edit-pad-playlist', modal).value : '';
-    if (type && !sourceId) return toast('Seleziona una traccia o una playlist.', 'error');
-    button.label = $('#edit-pad-label', modal).value.trim();
-    button.sourceType = type; button.sourceId = sourceId;
-    button.borderColor = $('#edit-pad-color', modal).value;
-    button.size = $('#edit-pad-size', modal).value;
-    button.gain = Math.max(0, Math.min(2, Number($('#edit-pad-gain', modal)?.value ?? 100) / 100));
-    button.stopFade = Math.max(0, Number($('#edit-pad-stop-fade', modal).value) || 0);
-    button.enabled = $('#edit-pad-enabled', modal).checked;
-    button.tracked = $('#edit-pad-tracked', modal).checked;
-    button.repeat = $('#edit-pad-repeat', modal).checked;
-    button.shuffle = $('#edit-pad-shuffle', modal).checked;
-    button.continuous = $('#edit-pad-continuous', modal).checked;
-    button.fadeOnStop = $('#edit-pad-fade-stop', modal).checked;
-    button.preventReclick = $('#edit-pad-prevent', modal).checked;
-    button.reclickDelay = Math.max(0, Math.min(5000, Number($('#edit-pad-delay', modal).value) || 0));
-    if (!button.enabled && players.has(button.id)) stopChannel(players.get(button.id), button.stopFade);
-    await persist(); closeModal(); renderAll(); toast('Pad aggiornato.', 'success');
+    if (!applyButtonEditorForm(button, modal)) return;
+    const preset = presetContainingButton(button.id);
+    sortPresetButtonsByType(preset);
+    if (!button.enabled && players.has(button.id)) stopChannel(players.get(button.id), button.fadeOnStop ? button.stopFade : 0);
+    await persist(); closeModal(); renderAll(); toast('Tasto aggiornato.', 'success');
   });
-  $('#delete-custom-pad', modal)?.addEventListener('click', async () => {
-    if (!await confirmDialog('Eliminare il pad personalizzato?', 'Questa operazione non può essere annullata.')) return;
-    const preset = activePreset(); preset.buttons = preset.buttons.filter((item) => item.id !== button.id);
-    if (players.has(button.id)) stopChannel(players.get(button.id), 0);
-    await persist(); closeModal(); renderAll();
-  });
+  $('#delete-any-pad', modal).addEventListener('click', () => deletePad(button.id));
+  $('#duplicate-pad', modal).addEventListener('click', () => duplicatePad(button.id));
 }
 function addCustomPad() {
   const preset = activePreset();
@@ -736,10 +874,10 @@ function openPlaylistEditor(playlistId = '') {
   const modal = openModal(playlist ? 'Modifica playlist' : 'Crea playlist', `
     <div class="field"><label>NOME PLAYLIST</label><input id="edit-playlist-name" maxlength="70" value="${escapeHtml(playlist?.name || '')}" placeholder="es. Riscaldamento pre-partita"></div>
     <div class="field"><label>DESCRIZIONE (opzionale)</label><input id="edit-playlist-description" maxlength="120" value="${escapeHtml(playlist?.description || '')}" placeholder="Musica ingresso e riscaldamento"></div>
-    <div class="modal-subhead">SELEZIONA LE TRACCE · MASSIMO ${MAX_PLAYLIST_TRACKS}</div>
-    <div class="field"><input id="playlist-track-search" placeholder="Filtra tracce per nome…"></div>
-    <div class="track-pick-list" id="playlist-track-picks">${state.tracks.map((track) => `<label class="track-pick"><input type="checkbox" value="${track.id}" ${selectedIds.has(track.id) ? 'checked' : ''}><span>${escapeHtml(track.title)}</span><small>${formatTime(track.duration || 0)}</small></label>`).join('') || '<div class="hint" style="padding:8px">Importa prima alcune tracce audio nella libreria.</div>'}</div>
-    <div class="hint" id="playlist-selected-count" style="margin-top:8px">${selectedIds.size} tracce selezionate</div>
+    <div class="playlist-add-audio-row"><div class="modal-subhead">BRANI DELLA PLAYLIST · MASSIMO ${MAX_PLAYLIST_TRACKS}</div><button type="button" class="small-btn" id="playlist-import-audio">＋ AGGIUNGI FILE AUDIO</button></div>
+    <div class="field"><input id="playlist-track-search" placeholder="Filtra brani per nome…"></div>
+    <div class="track-pick-list" id="playlist-track-picks"></div>
+    <div class="hint" id="playlist-selected-count" style="margin-top:8px">${selectedIds.size} brani selezionati</div>
     <div class="modal-subhead">RIPRODUZIONE</div>
     <div class="check-grid">
       <label class="check-line"><input type="checkbox" id="edit-playlist-shuffle" ${playlist?.shuffle ? 'checked' : ''}> Riproduzione casuale</label>
@@ -747,21 +885,43 @@ function openPlaylistEditor(playlistId = '') {
       <label class="check-line"><input type="checkbox" id="edit-playlist-continuous" ${playlist?.continuous ? 'checked' : ''}> Ripetizione continua</label>
       <label class="check-line"><input type="checkbox" id="edit-playlist-no-duplicates" ${playlist?.preventDuplicates !== false ? 'checked' : ''}> Evita duplicati</label>
     </div>
+    <p class="hint">Puoi selezionare brani già presenti nella libreria oppure aggiungere nuovi file audio direttamente da questa schermata. I nuovi file vengono salvati nella libreria locale e inseriti automaticamente nella playlist.</p>
   `, {wide: true, footerHtml: '<button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-playlist">SALVA PLAYLIST</button>'});
-  const updateCount = () => {
-    const count = $$('input[type="checkbox"]:checked', $('#playlist-track-picks', modal)).length;
-    $('#playlist-selected-count', modal).textContent = `${count} / ${MAX_PLAYLIST_TRACKS} tracce selezionate`;
+
+  const renderTrackPicks = () => {
+    const picks = $('#playlist-track-picks', modal);
+    const query = ($('#playlist-track-search', modal).value || '').trim().toLowerCase();
+    const tracks = state.tracks.filter((track) => !query || `${track.title} ${track.originalName || ''}`.toLowerCase().includes(query));
+    picks.innerHTML = tracks.map((track) => `<label class="track-pick"><input type="checkbox" value="${track.id}" ${selectedIds.has(track.id) ? 'checked' : ''}><span>${escapeHtml(track.title)}${track.missing ? ' · DA COLLEGARE' : ''}</span><small>${formatTime(track.duration || 0)}</small></label>`).join('') || '<div class="hint" style="padding:8px">Nessun brano trovato. Usa AGGIUNGI FILE AUDIO per importarne uno.</div>';
+    $('#playlist-selected-count', modal).textContent = `${selectedIds.size} / ${MAX_PLAYLIST_TRACKS} brani selezionati`;
   };
-  $('#playlist-track-picks', modal).addEventListener('change', updateCount);
-  $('#playlist-track-search', modal).addEventListener('input', (event) => {
-    const query = event.target.value.toLowerCase();
-    $$('.track-pick', modal).forEach((item) => item.classList.toggle('hidden', !item.textContent.toLowerCase().includes(query)));
+  renderTrackPicks();
+  $('#playlist-track-picks', modal).addEventListener('change', (event) => {
+    const input = event.target.closest('input[type="checkbox"]');
+    if (!input) return;
+    if (input.checked) selectedIds.add(input.value); else selectedIds.delete(input.value);
+    $('#playlist-selected-count', modal).textContent = `${selectedIds.size} / ${MAX_PLAYLIST_TRACKS} brani selezionati`;
+  });
+  $('#playlist-track-search', modal).addEventListener('input', renderTrackPicks);
+  $('#playlist-import-audio', modal).addEventListener('click', () => {
+    const picker = $('#playlist-audio-file-picker');
+    picker.onchange = async (event) => {
+      const ids = await importFiles(event.target.files, {render: false, notify: false});
+      event.target.value = '';
+      if (ids.length) {
+        ids.forEach((id) => selectedIds.add(id));
+        renderTrackPicks();
+        renderLibrary();
+        toast(`${ids.length} nuovi brani importati e aggiunti alla playlist.`, 'success');
+      }
+    };
+    picker.click();
   });
   $('#save-playlist', modal).addEventListener('click', async () => {
     const name = $('#edit-playlist-name', modal).value.trim();
     if (!name) return toast('Inserisci il nome della playlist.', 'error');
-    const selected = $$('input[type="checkbox"]:checked', $('#playlist-track-picks', modal)).map((input) => input.value);
-    if (selected.length > MAX_PLAYLIST_TRACKS) return toast(`Massimo ${MAX_PLAYLIST_TRACKS} tracce per playlist.`, 'error');
+    const selected = [...selectedIds];
+    if (selected.length > MAX_PLAYLIST_TRACKS) return toast(`Massimo ${MAX_PLAYLIST_TRACKS} brani per playlist.`, 'error');
     const data = {
       name, description: $('#edit-playlist-description', modal).value.trim(), trackIds: selected,
       shuffle: $('#edit-playlist-shuffle', modal).checked,
@@ -1205,25 +1365,150 @@ function bindEvents() {
     const queueRemove = event.target.closest('[data-queue-remove]'); if (queueRemove) { state.queue = state.queue.filter((item) => item.id !== queueRemove.dataset.queueRemove); await persist(); renderNowPlaying(); return; }
   });
 
-  // Long press = pause/resume; a normal tap = play/stop.
-  let holdTimer = 0, holdTriggered = false, pointerButton = null;
+  // Presentation gesture: short tap = play/stop; hold then drag = reorder.
+  // In edit mode, a tap still opens the pad editor and native drag-and-drop remains available.
   const grid = $('#soundboard-grid');
+  const LONG_PRESS_MS = 800;
+  const MOVE_CANCEL_PX = 12;
+  let holdState = null;
+  let holdTimer = 0;
+  let clickSuppressionTimer = 0;
+
+  const clearHoldVisuals = () => {
+    grid.querySelectorAll('.long-press-armed,.drop-target,.drop-before,.drop-after').forEach((node) => {
+      node.classList.remove('long-press-armed', 'drop-target', 'drop-before', 'drop-after');
+    });
+  };
+  const cancelHold = () => {
+    clearTimeout(holdTimer);
+    holdTimer = 0;
+    clearHoldVisuals();
+    holdState = null;
+  };
+  const beginHold = (pad, x, y, inputType, pointerId = null) => {
+    if (!pad || pad.classList.contains('empty')) return;
+    cancelHold();
+    holdState = {
+      id: pad.dataset.padId, pad, startX: x, startY: y,
+      inputType, pointerId, active: false, moved: false,
+      targetId: pad.dataset.padId, targetAfter: false
+    };
+    holdTimer = window.setTimeout(() => {
+      if (!holdState) return;
+      holdState.active = true;
+      holdState.pad.classList.add('long-press-armed');
+      if (navigator.vibrate) navigator.vibrate(24);
+      if (inputType === 'pointer' && pointerId != null) {
+        try { holdState.pad.setPointerCapture(pointerId); } catch {}
+      }
+    }, LONG_PRESS_MS);
+  };
+  const updateHoldTarget = (x, y) => {
+    if (!holdState?.active) return;
+    const targetElement = document.elementFromPoint(x, y)?.closest('[data-pad-id]');
+    clearHoldVisuals();
+    holdState.pad.classList.add('long-press-armed');
+    if (!targetElement || targetElement.classList.contains('empty')) {
+      holdState.targetId = holdState.id;
+      holdState.moved = false;
+      return;
+    }
+    const targetId = targetElement.dataset.padId;
+    if (targetId === holdState.id) {
+      holdState.targetId = holdState.id;
+      holdState.moved = false;
+      return;
+    }
+    const rect = targetElement.getBoundingClientRect();
+    const horizontal = rect.width >= rect.height;
+    const after = horizontal ? x > rect.left + rect.width / 2 : y > rect.top + rect.height / 2;
+    holdState.targetId = targetId;
+    holdState.targetAfter = after;
+    holdState.moved = true;
+    targetElement.classList.add('drop-target', after ? 'drop-after' : 'drop-before');
+  };
+  const finishHold = async (x, y, cancelled = false) => {
+    if (!holdState) return;
+    clearTimeout(holdTimer);
+    const finished = holdState;
+    if (finished.active && !cancelled) {
+      updateHoldTarget(x, y);
+      suppressPadClick = true;
+      clearTimeout(clickSuppressionTimer);
+      clickSuppressionTimer = window.setTimeout(() => { suppressPadClick = false; }, 900);
+      if (finished.moved && finished.targetId !== finished.id) {
+        const changed = await reorderPadByLongPress(finished.id, finished.targetId, finished.targetAfter);
+        if (changed) toast('Tasto spostato.', 'success');
+      } else {
+        toast('Tieni premuto e trascina il tasto sopra un altro per spostarlo.');
+      }
+    }
+    clearHoldVisuals();
+    holdState = null;
+    holdTimer = 0;
+  };
+
   grid.addEventListener('keydown', (event) => {
     const pad = event.target.closest('[data-pad-id]');
     if (!pad || !['Enter', ' '].includes(event.key)) return;
     event.preventDefault();
     if (editMode) openButtonEditor(pad.dataset.padId); else startButton(pad.dataset.padId);
   });
+
+  // Mouse/pen path. Touch is handled separately so a hold can cancel page scrolling
+  // only after the user crosses the long-press threshold.
   grid.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'touch' || (event.button !== undefined && event.button !== 0)) return;
     const pad = event.target.closest('[data-pad-id]');
-    if (!pad || editMode || event.target.closest('[data-pad-menu]')) return;
-    pointerButton = pad.dataset.padId; holdTriggered = false;
-    holdTimer = setTimeout(() => {
-      const channel = players.get(pointerButton);
-      if (channel) { holdTriggered = true; suppressPadClick = true; setTimeout(() => { suppressPadClick = false; }, 1200); if (channel.paused) resumeChannel(channel); else pauseChannel(channel); }
-    }, 560);
+    if (!pad || event.target.closest('[data-pad-menu]')) return;
+    beginHold(pad, event.clientX, event.clientY, 'pointer', event.pointerId);
   });
-  ['pointerup','pointerleave','pointercancel'].forEach((name) => grid.addEventListener(name, () => { clearTimeout(holdTimer); if (holdTriggered) { holdTriggered = false; pointerButton = null; } }));
+  grid.addEventListener('pointermove', (event) => {
+    if (!holdState || holdState.inputType !== 'pointer') return;
+    const dx = event.clientX - holdState.startX;
+    const dy = event.clientY - holdState.startY;
+    if (!holdState.active && Math.hypot(dx, dy) > MOVE_CANCEL_PX) return cancelHold();
+    if (holdState.active) {
+      event.preventDefault();
+      updateHoldTarget(event.clientX, event.clientY);
+    }
+  });
+  window.addEventListener('pointerup', (event) => {
+    if (holdState?.inputType === 'pointer') finishHold(event.clientX, event.clientY);
+  });
+  window.addEventListener('pointercancel', () => {
+    if (holdState?.inputType === 'pointer') cancelHold();
+  });
+
+  // Android touch path: passive start, then prevent scroll only after long-press activation.
+  grid.addEventListener('touchstart', (event) => {
+    if (event.touches.length !== 1) return cancelHold();
+    const pad = event.target.closest('[data-pad-id]');
+    if (!pad || event.target.closest('[data-pad-menu]')) return;
+    const touch = event.touches[0];
+    beginHold(pad, touch.clientX, touch.clientY, 'touch');
+  }, {passive: true});
+  grid.addEventListener('touchmove', (event) => {
+    if (!holdState || holdState.inputType !== 'touch' || !event.touches.length) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - holdState.startX;
+    const dy = touch.clientY - holdState.startY;
+    if (!holdState.active && Math.hypot(dx, dy) > MOVE_CANCEL_PX) return cancelHold();
+    if (holdState.active) {
+      event.preventDefault();
+      updateHoldTarget(touch.clientX, touch.clientY);
+    }
+  }, {passive: false});
+  window.addEventListener('touchend', (event) => {
+    if (holdState?.inputType !== 'touch') return;
+    const touch = event.changedTouches[0];
+    finishHold(touch?.clientX ?? holdState.startX, touch?.clientY ?? holdState.startY);
+  }, {passive: true});
+  window.addEventListener('touchcancel', () => {
+    if (holdState?.inputType === 'touch') cancelHold();
+  }, {passive: true});
+
+  // Native drag remains available inside Edit mode for mouse users.
   grid.addEventListener('dragstart', (event) => {
     if (!editMode) return event.preventDefault();
     const pad = event.target.closest('[data-pad-id]'); if (!pad) return event.preventDefault();
@@ -1234,10 +1519,8 @@ function bindEvents() {
     if (!editMode || !draggingButtonId) return;
     const target = event.target.closest('[data-pad-id]'); if (!target) return;
     event.preventDefault();
-    const buttons = activePreset().buttons;
-    const from = buttons.findIndex((button) => button.id === draggingButtonId);
-    const to = buttons.findIndex((button) => button.id === target.dataset.padId);
-    if (from >= 0 && to >= 0 && from !== to) { const [moved] = buttons.splice(from, 1); buttons.splice(to, 0, moved); buttons.forEach((button, index) => button.slot = index + 1); await persist(); renderBoard(); }
+    const changed = await reorderPadByLongPress(draggingButtonId, target.dataset.padId, false);
+    if (changed) toast('Tasto spostato.', 'success');
     draggingButtonId = null;
   });
 

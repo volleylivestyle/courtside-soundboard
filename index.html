@@ -59,7 +59,7 @@
           <div class="storage-bar"><span id="storage-bar-fill"></span></div>
           <div class="storage-note" id="storage-note">I file restano sul dispositivo</div>
         </div>
-        <div class="version-note">COURTSIDE AUDIO <span>v1.5.0</span></div>
+        <div class="version-note">COURTSIDE AUDIO <span>v1.7.0</span></div>
       </div>
     </aside>
 
@@ -86,7 +86,7 @@
           <div class="board-widgets"><div id="plugin-stack"></div></div>
 
           <div class="board-toolbar">
-            <div class="board-legend"><span class="legend-swatch playing"></span> IN RIPRODUZIONE <span class="legend-separator"></span><span class="legend-swatch tracked"></span> UTILIZZATO</div>
+            <div class="board-legend board-legend-empty" aria-hidden="true"></div>
             <div class="board-toolbar-right"><span id="active-playbacks">0 audio attivi</span><button id="pad-count-toggle" class="text-btn">Mostra 21 pad</button><button id="clear-tracking" class="text-btn">Azzera utilizzi</button></div>
           </div>
           <div id="soundboard-grid" class="soundboard-grid" aria-live="polite"></div>
@@ -136,6 +136,8 @@
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
   <div id="modal-root"></div>
   <input id="audio-file-picker" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.mp4" multiple hidden>
+  <input id="playlist-audio-file-picker" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.mp4" multiple hidden>
+  <input id="pad-audio-file-picker" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.mp4" multiple hidden>
   <input id="image-file-picker" type="file" accept="image/*" hidden>
   <input id="backup-file-picker" type="file" accept="application/json,.json" hidden>
   <input id="allsports-config-picker" type="file" accept="application/json,.json" hidden>

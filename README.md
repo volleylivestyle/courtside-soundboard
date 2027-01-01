@@ -1,4 +1,4 @@
-# CourtSide Soundboard 1.5.0
+# CourtSide Soundboard 1.6.0
 
 ## Novità di questa versione
 
@@ -13,7 +13,7 @@
 
 ---
 
-# CourtSide Soundboard v1.5.0
+# CourtSide Soundboard v1.7.0
 
 Soundboard sportiva installabile su smartphone e tablet Android. È una Progressive Web App (PWA), non un APK nativo. L'app funziona localmente nel browser e non invia la libreria audio a un server.
 
@@ -22,7 +22,7 @@ Soundboard sportiva installabile su smartphone e tablet Android. È una Progress
 - Il preset Principale conserva i pad standard e personalizzati importati da All-Sports; il preset Buon Compleanno e i nuovi preset partono vuoti. I pad si aggiungono soltanto su richiesta in modalità MODIFICA.
 - Pad associabili a una traccia o a una playlist; nome e colore personalizzabili.
 - Modalità presentazione e modifica; riordino drag-and-drop; pad larghi/grandi.
-- Riproduzione di più pad contemporaneamente, stop, pausa/ripresa con pressione prolungata.
+- Riproduzione di più pad contemporaneamente; tocco breve per avviare/arrestare; pressione prolungata e trascinamento per riordinare senza attivare MODIFICA.
 - Fade manuale generale e fade-on-stop per pad.
 - Volume master, mute interno all'app e guadagno individuale delle tracce.
 - Taglio inizio/fine, fade-in/fade-out e ricerca per nome/tag.
@@ -66,29 +66,30 @@ La decodifica dei formati audio dipende dal browser/dispositivo: MP3 e WAV sono 
 
 I dati audio non vengono caricati su GitHub: sono copiati nell’archivio IndexedDB locale del dispositivo. Per i nomi duplicati è necessario selezionare la cartella che conserva i percorsi interni, non i singoli file.
 
-## Verifiche eseguite nella build v1.5.0
+## Verifiche eseguite nella build v1.7.0
 
-- Apertura dell’interfaccia e rendering di pad su viewport tablet/desktop.
-- Rendering predefinito di 21 pad su viewport smartphone e passaggio a 40.
-- Import di un WAV, associazione del file a un pad, avvio audio e dissolvenza.
-- Apertura degli editor per pad e playlist; assenza di errori JavaScript nei flussi testati.
-- Aggiunta del parser del pacchetto JSON migrato e della funzione di associazione audio tramite percorsi relativi / nomi file.
+- Controllo sintattico JavaScript su `app.js` e `sw.js` (`node --check`).
+- Test automatico della logica di riordino: spostamento all'interno del gruppo brani, all'interno del gruppo LIST e rilascio sul gruppo opposto con mantenimento dell'ordine brani-prima/playlist-in-fondo.
+- Verifica dell'archivio ZIP e della presenza dei file necessari alla PWA.
+- La gesture touch va verificata sul tablet reale dopo la pubblicazione: la simulazione browser di questo ambiente non ha consentito di aprire la pagina locale.
 
 ## Test rapido
 
+- Sulla soundboard, tieni premuto un pad per circa 0,8 secondi finché viene evidenziato; senza sollevare il dito, trascinalo sopra un altro pad e rilascia. Non serve attivare MODIFICA.
+- Un tocco breve continua ad avviare/arrestare il brano. Per configurare un tasto, attiva MODIFICA e toccalo.
 - Importa una traccia MP3/WAV.
 - Vai su Soundboard → MODIFICA → scegli un pad vuoto → seleziona la traccia → SALVA PAD.
-- Esci da MODIFICA e prova avvio/stop, pressione prolungata, volume e FADE OUT.
+- Esci da MODIFICA e prova avvio/stop, pressione prolungata con trascinamento, volume e FADE OUT.
 - Crea una playlist, associa un altro pad e prova shuffle/ripetizione.
 - Esporta un backup prima di cancellare i dati del browser o trasferire l'app.
 
 
-## Interfaccia v1.5.0
+## Interfaccia v1.7.0
 
 La schermata soundboard è stata ridisegnata prendendo come riferimento l'organizzazione visiva di All-Sports Soundboard Pro: intestazione compatta, comandi principali, pulsanti colorati lucidi in griglia, e widget audio sotto la barra dei controlli. I colori sono assegnati automaticamente ai pulsanti che nell'XML usavano il colore predefinito; i colori personalizzati espliciti vengono mantenuti.
 
 
-## Pulizia soundboard v1.5.0
+## Pulizia soundboard v1.7.0
 
 - La soundboard mostra solo i pad con una traccia o una playlist valida; gli slot vuoti non occupano più spazio.
 - I pad disattivati non compaiono in presentazione. Restano accessibili in modalità MODIFICA per poterli riattivare.
@@ -105,3 +106,42 @@ La schermata soundboard è stata ridisegnata prendendo come riferimento l'organi
 - La barra immediatamente sotto la testata contiene Preset, Modifica, Fade Out, Mute e Master Volume.
 - Il pulsante Importa audio è stato rimosso dalla barra della soundboard e aggiunto al menu.
 - Nessuna modifica al database locale: la build mantiene lo stesso DB_NAME e DB_VERSION, quindi non inizializza né cancella i preset e i file audio già presenti.
+
+
+## Novità 1.6.0 — gestione pad e playlist
+
+- La configurazione di un tasto consente di scegliere una traccia singola o una playlist, modificare colore, dimensione, nome, guadagno, stato attivo, tracking, ripetizione, shuffle, riproduzione continua e protezione dai tocchi doppi.
+- Il comando **FADE OUT quando fermo questo tasto** è configurabile separatamente per ogni singolo tasto, con durata personalizzabile. Può essere attivato o disattivato indipendentemente dagli altri tasti.
+- Da un tasto associato a un brano è disponibile **MODIFICA BRANO**: nome, tag, punto di inizio/fine, fade-in, fade-out di fine traccia e guadagno. Il file originale non viene modificato; i parametri vengono applicati in riproduzione.
+- È possibile importare o sostituire un brano direttamente nella configurazione di un tasto.
+- Qualsiasi tasto può essere eliminato, inclusi i tasti standard/predefiniti. L'eliminazione rimuove solo il tasto dal preset: il brano e le playlist rimangono nella libreria. I riferimenti nella coda vengono rimossi.
+- È possibile duplicare un tasto e poi modificarne la copia.
+- Nella modifica di una playlist è presente **AGGIUNGI FILE AUDIO**. I nuovi file vengono importati nella libreria locale e selezionati automaticamente nella playlist; si possono anche aggiungere/togliere brani già in libreria.
+- I tasti sono ordinati automaticamente: brani singoli prima, playlist in fondo. Il marker **LIST** distingue i tasti playlist. I due gruppi hanno bordi di colore uniforme e diverso.
+- Rimossa la legenda con i punti colorati “In riproduzione” e “Utilizzato”.
+- L'aggiornamento mantiene lo stesso database IndexedDB e non richiede una nuova importazione della configurazione o dei file audio.
+
+## Riferimento funzionale All-Sports
+
+Le opzioni sono state allineate alla guida pubblica All-Sports: configurazione tasto con nome, scelta di file audio/playlist, abilitazione, tracking, fade-out su stop manuale, colore bordo e menu edit-mode; le funzioni documentate comprendono inoltre modifica, copia/spostamento ed eliminazione dei tasti. CourtSide mantiene un'implementazione originale e locale.
+
+
+## Novità 1.7.0 — spostamento dei tasti con pressione prolungata
+
+- In modalità presentazione, un tocco breve continua ad avviare/arrestare il tasto.
+- Per spostare un tasto non è necessario attivare MODIFICA: tienilo premuto per circa 0,8 secondi finché compare il bordo di evidenziazione, poi trascinalo sopra il tasto di destinazione e rilascia.
+- Le canzoni singole restano sempre nel gruppo superiore; i tasti playlist con etichetta **LIST** restano sempre nel gruppo inferiore.
+- Se trascini una canzone su un tasto LIST, viene collocata alla fine del gruppo canzoni. Se trascini una playlist su una canzone, viene collocata all'inizio del gruppo LIST. Non è possibile invertire i due gruppi.
+- Il riordino conserva nome, sorgente audio, fade-on-stop, guadagno, colore e altre impostazioni del tasto.
+- In modalità MODIFICA resta disponibile il trascinamento desktop e il tocco apre il configuratore del tasto.
+- Per non confondere lo spostamento con la riproduzione, l'app annulla il tocco breve generato alla fine di una pressione prolungata.
+
+## Riferimento funzionale dell'app originale
+
+La guida pubblica All-Sports descrive la configurazione dei tasti, la modifica del nome, l'associazione a tracce o playlist, la dissolvenza su stop, la selezione del colore del bordo e l'eliminazione. La guida descrive inoltre il trascinamento in modalità Edit per spostare/scambiare/eliminare, mentre in modalità Presentazione il tocco breve riproduce/arresta e la pressione prolungata mette in pausa/riprende. CourtSide mantiene la gestione dei comandi e delle impostazioni già descritta nelle versioni precedenti, ma per richiesta dell'utente assegna la pressione prolungata con trascinamento allo spostamento, senza richiedere prima MODIFICA.
+
+Riferimenti pubblici:
+- Google Play: https://play.google.com/store/apps/details?id=com.allsports.asplayer.playerpro
+- Guida pulsanti (Edit Mode): https://allsportssoundboard.com/help_old/buttons/using-a-button-edit-mode/
+- Configurazione tasto: https://allsportssoundboard.com/help_old/buttons/setting-up-a-button/
+- Elenco funzioni: https://allsportssoundboard.com/features/
