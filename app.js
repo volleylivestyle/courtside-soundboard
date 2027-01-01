@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -1094,38 +1094,256 @@ function openSettings() {
   });
 }
 
-async function exportBackup() {
-  toast('Preparazione backup: potrebbe richiedere qualche secondo…');
-  try {
-    const tracks = [];
-    for (const track of state.tracks) {
-      const blob = await dbGet('audio', track.audioKey);
-      if (!blob) continue;
-      tracks.push({...track, audioBase64: await blobToBase64(blob)});
-    }
-    const backup = {app: 'CourtSide Soundboard', version: APP_VERSION, exportedAt: new Date().toISOString(), state: clone(state), tracks};
-    const blob = new Blob([JSON.stringify(backup)], {type: 'application/json'});
-    downloadBlob(blob, `courtside-backup-${new Date().toISOString().slice(0,10)}.json`);
-    toast(`Backup esportato · ${formatBytes(blob.size)}`, 'success');
-  } catch (error) { toast(`Backup non riuscito: ${error.message}`, 'error'); }
+// ZIP backups keep audio as binary entries instead of expanding every file to base64.
+// This avoids huge temporary strings and the memory spikes that could crash Chrome on Android.
+const ZIP_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+function zipU16(view, offset, value) { view.setUint16(offset, value & 0xFFFF, true); }
+function zipU32(view, offset, value) { view.setUint32(offset, value >>> 0, true); }
+async function blobCrc32(blob, onProgress) {
+  let crc = 0xFFFFFFFF;
+  const chunkSize = 1024 * 1024;
+  for (let offset = 0; offset < blob.size; offset += chunkSize) {
+    const bytes = new Uint8Array(await blob.slice(offset, Math.min(blob.size, offset + chunkSize)).arrayBuffer());
+    for (let i = 0; i < bytes.length; i++) crc = ZIP_CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    if (onProgress) onProgress(Math.min(blob.size, offset + bytes.length));
+    // Yield to the browser so the UI remains responsive on large libraries.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
 }
-function blobToBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = reject; reader.readAsDataURL(blob);
-  });
+function zipEntryName(name) { return new TextEncoder().encode(String(name).replace(/\\/g, '/')); }
+async function createStoredZip(entries, onProgress) {
+  const parts = [];
+  const central = [];
+  let localOffset = 0;
+  const dosDate = 0x0021; // 1980-01-01, valid ZIP baseline
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    const nameBytes = zipEntryName(entry.name);
+    const blob = entry.blob instanceof Blob ? entry.blob : new Blob([entry.blob]);
+    if (blob.size > 0xFFFFFFFF) throw new Error(`Il file ${entry.name} supera il limite ZIP di 4 GB.`);
+    const crc = await blobCrc32(blob);
+    const size = blob.size;
+    const local = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(local.buffer);
+    zipU32(lv, 0, 0x04034B50); zipU16(lv, 4, 20); zipU16(lv, 6, 0x0800); zipU16(lv, 8, 0);
+    zipU16(lv, 10, 0); zipU16(lv, 12, dosDate); zipU32(lv, 14, crc); zipU32(lv, 18, size); zipU32(lv, 22, size);
+    zipU16(lv, 26, nameBytes.length); zipU16(lv, 28, 0); local.set(nameBytes, 30);
+    parts.push(local, blob);
+
+    const dir = new Uint8Array(46 + nameBytes.length);
+    const dv = new DataView(dir.buffer);
+    zipU32(dv, 0, 0x02014B50); zipU16(dv, 4, 20); zipU16(dv, 6, 20); zipU16(dv, 8, 0x0800); zipU16(dv, 10, 0);
+    zipU16(dv, 12, 0); zipU16(dv, 14, dosDate); zipU32(dv, 16, crc); zipU32(dv, 20, size); zipU32(dv, 24, size);
+    zipU16(dv, 28, nameBytes.length); zipU16(dv, 30, 0); zipU16(dv, 32, 0); zipU16(dv, 34, 0); zipU16(dv, 36, 0);
+    zipU32(dv, 38, 0); zipU32(dv, 42, localOffset); dir.set(nameBytes, 46); central.push(dir);
+    localOffset += local.length + size;
+    if (localOffset > 0xFFFFFFFF) throw new Error('Il backup supera 4 GB: occorre esportare una libreria più piccola.');
+    onProgress?.(index + 1, entries.length, entry.name);
+  }
+  const centralOffset = localOffset;
+  let centralSize = 0;
+  for (const part of central) { parts.push(part); centralSize += part.length; }
+  if (entries.length > 0xFFFF || centralSize > 0xFFFFFFFF) throw new Error('Il backup contiene troppi elementi per il formato ZIP standard.');
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  zipU32(ev, 0, 0x06054B50); zipU16(ev, 4, 0); zipU16(ev, 6, 0); zipU16(ev, 8, entries.length); zipU16(ev, 10, entries.length);
+  zipU32(ev, 12, centralSize); zipU32(ev, 16, centralOffset); zipU16(ev, 20, 0); parts.push(end);
+  return new Blob(parts, {type: 'application/zip'});
+}
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + 0x8000)));
+  return btoa(binary);
+}
+async function deliverBackup(blob, filename) {
+  const bridge = window.CourtSideNative;
+  if (bridge && typeof bridge.isNativeApp === 'function' && bridge.isNativeApp()
+      && typeof bridge.beginExport === 'function' && typeof bridge.appendExportChunk === 'function' && typeof bridge.finishExport === 'function') {
+    if (!bridge.beginExport(filename, 'application/zip')) throw new Error('Android non è riuscito a creare il file nella cartella Download/CourtSide.');
+    try {
+      const chunkSize = 256 * 1024;
+      for (let offset = 0; offset < blob.size; offset += chunkSize) {
+        const bytes = new Uint8Array(await blob.slice(offset, Math.min(blob.size, offset + chunkSize)).arrayBuffer());
+        if (!bridge.appendExportChunk(bytesToBase64(bytes))) throw new Error('Errore durante la scrittura del backup su Android.');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      if (!bridge.finishExport()) throw new Error('Non è stato possibile completare il backup Android.');
+      return;
+    } catch (error) {
+      try { bridge.cancelExport?.(); } catch (_) {}
+      throw error;
+    }
+  }
+  downloadBlob(blob, filename);
+}
+async function exportBackup() {
+  const originalLabel = $('#backup-export')?.textContent;
+  try {
+    const tracks = Array.isArray(state.tracks) ? state.tracks : [];
+    toast(`Preparazione backup: controllo ${tracks.length} riferimenti audio…`);
+    const audioEntries = [];
+    const audioFiles = [];
+    const includedKeys = new Set();
+    const missingAudio = [];
+    for (let i = 0; i < tracks.length; i++) {
+      const track = tracks[i];
+      const key = track.audioKey;
+      if (!key || includedKeys.has(key)) continue;
+      includedKeys.add(key);
+      const media = await dbGet('audio', key);
+      if (!media) { missingAudio.push({audioKey: key, title: track.title || track.originalName || key}); continue; }
+      const extension = (String(track.originalName || track.title || 'audio').match(/\.([a-z0-9]{2,5})$/i)?.[1] || (media.type?.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '') || 'bin').toLowerCase();
+      const path = `audio/${String(audioEntries.length + 1).padStart(4, '0')}-${String(key).replace(/[^a-z0-9_-]/gi, '_')}.${extension}`;
+      audioEntries.push({name: path, blob: media});
+      audioFiles.push({audioKey: key, path, type: media.type || track.type || 'application/octet-stream', size: media.size});
+      if ((i + 1) % 8 === 0) {
+        toast(`Preparazione backup: ${audioFiles.length} file audio pronti su ${tracks.length}…`);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    const manifest = {
+      app: 'CourtSide Soundboard', format: 'courtside-backup-archive', formatVersion: 1,
+      version: APP_VERSION, exportedAt: new Date().toISOString(), state: clone(state),
+      audioFiles, missingAudio
+    };
+    const manifestBlob = new Blob([JSON.stringify(manifest)], {type: 'application/json'});
+    const entries = [{name: 'manifest.json', blob: manifestBlob}, ...audioEntries];
+    toast(`Creazione archivio ZIP: ${audioEntries.length} file audio…`);
+    const zipBlob = await createStoredZip(entries, (done, total, name) => {
+      if (done === total || done % 5 === 0) toast(`Preparazione archivio: ${done}/${total} · ${name}`);
+    });
+    const date = new Date().toISOString().slice(0, 10);
+    const filename = `courtside-backup-${date}.zip`;
+    await deliverBackup(zipBlob, filename);
+    const omitted = missingAudio.length ? ` · ${missingAudio.length} file non trovati` : '';
+    toast(`Backup creato · ${formatBytes(zipBlob.size)} · ${audioEntries.length} file audio${omitted}`, 'success');
+  } catch (error) {
+    try { window.CourtSideNative?.cancelExport?.(); } catch (_) {}
+    console.error('Backup non riuscito', error);
+    toast(`Backup non riuscito: ${error.message || 'errore inatteso'}`, 'error');
+  } finally {
+    const button = $('#backup-export');
+    if (button && originalLabel) button.textContent = originalLabel;
+  }
+}
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url; anchor.download = filename; anchor.rel = 'noopener';
+  document.body.append(anchor); anchor.click(); anchor.remove();
+  // Leave the object URL alive while Android/Chrome starts a large download.
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+async function findZipEnd(file) {
+  const tailSize = Math.min(file.size, 65557);
+  const start = file.size - tailSize;
+  const tail = new DataView(await file.slice(start).arrayBuffer());
+  for (let i = tail.byteLength - 22; i >= 0; i--) {
+    if (tail.getUint32(i, true) === 0x06054B50) return {view: tail, offset: i, absoluteOffset: start + i};
+  }
+  throw new Error('Archivio ZIP non valido o incompleto (indice finale non trovato).');
+}
+async function readZipDirectory(file) {
+  const end = await findZipEnd(file);
+  const v = end.view, p = end.offset;
+  const totalEntries = v.getUint16(p + 10, true);
+  const centralSize = v.getUint32(p + 12, true);
+  const centralOffset = v.getUint32(p + 16, true);
+  if (centralOffset + centralSize > file.size) throw new Error('Indice ZIP danneggiato.');
+  const central = new DataView(await file.slice(centralOffset, centralOffset + centralSize).arrayBuffer());
+  const decoder = new TextDecoder('utf-8');
+  const entries = new Map();
+  let offset = 0;
+  for (let i = 0; i < totalEntries; i++) {
+    if (offset + 46 > central.byteLength || central.getUint32(offset, true) !== 0x02014B50) throw new Error('Elenco dei file ZIP danneggiato.');
+    const flags = central.getUint16(offset + 8, true);
+    const method = central.getUint16(offset + 10, true);
+    const crc = central.getUint32(offset + 16, true);
+    const compressedSize = central.getUint32(offset + 20, true);
+    const uncompressedSize = central.getUint32(offset + 24, true);
+    const nameLength = central.getUint16(offset + 28, true);
+    const extraLength = central.getUint16(offset + 30, true);
+    const commentLength = central.getUint16(offset + 32, true);
+    const localOffset = central.getUint32(offset + 42, true);
+    if (offset + 46 + nameLength + extraLength + commentLength > central.byteLength) throw new Error('Nome file ZIP non valido.');
+    const name = decoder.decode(new Uint8Array(central.buffer, central.byteOffset + offset + 46, nameLength));
+    if ((flags & 1) !== 0) throw new Error('Il backup ZIP è protetto da password e non può essere importato.');
+    if (method !== 0) throw new Error('Formato ZIP non supportato: usa un backup creato da CourtSide 2.4.0 o successiva.');
+    entries.set(name, {name, method, crc, compressedSize, uncompressedSize, localOffset});
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}
+async function readZipEntryBlob(file, entry, mimeType = 'application/octet-stream') {
+  const header = new DataView(await file.slice(entry.localOffset, entry.localOffset + 30).arrayBuffer());
+  if (header.byteLength < 30 || header.getUint32(0, true) !== 0x04034B50) throw new Error(`Intestazione ZIP non valida: ${entry.name}`);
+  const nameLength = header.getUint16(26, true);
+  const extraLength = header.getUint16(28, true);
+  const dataStart = entry.localOffset + 30 + nameLength + extraLength;
+  const blob = file.slice(dataStart, dataStart + entry.compressedSize, mimeType);
+  if (blob.size !== entry.uncompressedSize) throw new Error(`Dimensione non corretta per ${entry.name}.`);
+  const crc = await blobCrc32(blob);
+  if (crc !== entry.crc) throw new Error(`Verifica integrità fallita per ${entry.name}. Il backup potrebbe essere incompleto.`);
+  return blob;
+}
+async function importZipBackup(file) {
+  const entries = await readZipDirectory(file);
+  const manifestEntry = entries.get('manifest.json');
+  if (!manifestEntry) throw new Error('Nel backup ZIP manca manifest.json.');
+  const manifestBlob = await readZipEntryBlob(file, manifestEntry, 'application/json');
+  const backup = JSON.parse(await manifestBlob.text());
+  if (backup.app !== 'CourtSide Soundboard' || backup.format !== 'courtside-backup-archive' || backup.formatVersion !== 1 || !backup.state || !Array.isArray(backup.state.tracks) || !Array.isArray(backup.audioFiles)) {
+    throw new Error('Backup ZIP non riconosciuto o versione non supportata.');
+  }
+  if (!backup.state.presets?.length) throw new Error('Il backup non contiene preset.');
+  const count = backup.audioFiles.length;
+  if (!await confirmDialog('Ripristinare il backup?', `Verranno ripristinati preset, playlist, impostazioni e ${count} file audio. I dati correnti della configurazione verranno sostituiti.`)) return;
+  const inserted = [];
+  try {
+    for (let i = 0; i < backup.audioFiles.length; i++) {
+      const item = backup.audioFiles[i];
+      const entry = entries.get(item.path);
+      if (!entry) throw new Error(`Nel backup manca il file audio ${item.path}.`);
+      const blob = await readZipEntryBlob(file, entry, item.type || 'application/octet-stream');
+      await dbPut('audio', blob, item.audioKey);
+      inserted.push(item.audioKey);
+      if ((i + 1) % 4 === 0 || i + 1 === count) {
+        toast(`Ripristino audio: ${i + 1}/${count}…`);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    state = backup.state;
+    state.activePresetId = state.presets.some((preset) => preset.id === state.activePresetId) ? state.activePresetId : state.presets[0].id;
+    await persist();
+    closeModal(); renderAll();
+    const missing = backup.missingAudio?.length || 0;
+    toast(`Backup ripristinato · ${count} file audio${missing ? ` · ${missing} file erano già mancanti` : ''}`, 'success');
+  } catch (error) {
+    console.error('Ripristino ZIP non riuscito', error);
+    throw error;
+  }
 }
 function base64ToBlob(base64, type = 'application/octet-stream') {
-  const binary = atob(base64); const bytes = new Uint8Array(binary.length);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return new Blob([bytes], {type});
 }
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob); const anchor = document.createElement('a');
-  anchor.href = url; anchor.download = filename; document.body.append(anchor); anchor.click(); anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 3000);
-}
 async function importBackup(file) {
   try {
+    if (file.name?.toLowerCase().endsWith('.zip') || file.type === 'application/zip') {
+      await importZipBackup(file);
+      return;
+    }
     const backup = JSON.parse(await file.text());
     if (backup.app !== 'CourtSide Soundboard' || !backup.state || !Array.isArray(backup.tracks)) throw new Error('File di backup non riconosciuto.');
     if (!await confirmDialog('Ripristinare il backup?', 'I dati correnti di CourtSide su questo dispositivo verranno sostituiti dai dati del backup.')) return;
@@ -1138,7 +1356,7 @@ async function importBackup(file) {
     if (!state.presets?.length) throw new Error('Il backup non contiene preset.');
     state.activePresetId = state.presets.some((p) => p.id === state.activePresetId) ? state.activePresetId : state.presets[0].id;
     await persist(); closeModal(); renderAll(); toast('Backup ripristinato correttamente.', 'success');
-  } catch (error) { toast(`Ripristino non riuscito: ${error.message}`, 'error'); }
+  } catch (error) { console.error('Backup non riuscito', error); toast(`Ripristino non riuscito: ${error.message}`, 'error'); }
 }
 function normalizeAudioMatchPath(value) {
   return String(value || '').replace(/\\/g, '/').replace(/^\/+/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\/{2,}/g, '/');
@@ -1278,9 +1496,9 @@ async function importAllSportsConfig(file) {
 
 function openBackupManager() {
   openModal('Backup / Ripristino', `
-    <div class="modal-note">Il backup include preset, pulsanti, playlist, impostazioni e file audio importati. Il file può essere voluminoso: conserva una copia in un luogo sicuro.</div>
-    <div class="playlist-card" style="margin-bottom:10px"><div class="card-kicker">EXPORT</div><h3>Esporta tutti i dati</h3><p>Crea un unico file JSON con i tuoi media e le configurazioni.</p><div class="playlist-card-actions"><button class="btn btn-primary" id="backup-export">ESPORTA BACKUP</button></div></div>
-    <div class="playlist-card"><div class="card-kicker">IMPORT</div><h3>Ripristina da backup</h3><p>Carica un backup creato con CourtSide Soundboard.</p><div class="playlist-card-actions"><button class="small-btn" id="backup-import">SCEGLI BACKUP</button></div></div>
+    <div class="modal-note">Il backup crea un archivio ZIP con configurazione e file audio originali. I brani vengono inseriti come file binari, senza trasformarli in enormi stringhe JSON: questo riduce i blocchi e gli errori di memoria su Android.</div>
+    <div class="playlist-card" style="margin-bottom:10px"><div class="card-kicker">EXPORT</div><h3>Esporta tutti i dati</h3><p>Crea un archivio ZIP con preset, pulsanti, playlist, impostazioni e file audio.</p><div class="playlist-card-actions"><button class="btn btn-primary" id="backup-export">ESPORTA BACKUP</button></div></div>
+    <div class="playlist-card"><div class="card-kicker">IMPORT</div><h3>Ripristina da backup</h3><p>Carica un backup ZIP creato da CourtSide 2.4.0 o un vecchio backup JSON.</p><div class="playlist-card-actions"><button class="small-btn" id="backup-import">SCEGLI BACKUP</button></div></div>
     <div class="playlist-card" style="margin-top:10px"><div class="card-kicker">MIGRAZIONE</div><h3>Importa All-Sports Soundboard Pro</h3><p>Carica il file di configurazione convertito dagli XML. Successivamente potrai collegare le cartelle Music e Download del tablet.</p><div class="playlist-card-actions"><button class="btn btn-primary" id="allsports-config-import">IMPORTA CONFIGURAZIONE ALL-SPORTS</button></div></div>
   `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button>'});
   $('#backup-export').addEventListener('click', exportBackup);
