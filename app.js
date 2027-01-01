@@ -1,12 +1,13 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.4.1';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
 const MAX_PLAYLIST_TRACKS = 500;
 const LONG_AUDIO_LIST_THRESHOLD_SECONDS = 30 * 60;
+const DEFAULT_PAD_PALETTE = ['#b8e63f','#f4df38','#4d9bea','#53d96b','#f2a83b','#50cbd5','#a7df42','#e45f73','#75b9f1','#b9e34a','#f0d54e','#70d66b'];
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -112,6 +113,44 @@ function allButtons() { return activePreset()?.buttons || []; }
 function getTrack(id) { return state.tracks.find((track) => track.id === id); }
 function getPlaylist(id) { return state.playlists.find((playlist) => playlist.id === id); }
 function getButton(id) { return activePreset()?.buttons.find((button) => button.id === id) || state.presets.flatMap((preset) => preset.buttons || []).find((button) => button.id === id) || tempButtons.get(id); }
+function normalizeHexColor(value, fallback = '#405a73') {
+  let color = String(value || '').trim();
+  if (/^#[0-9a-f]{3}$/i.test(color)) color = `#${color.slice(1).split('').map((part) => part + part).join('')}`;
+  return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : fallback;
+}
+function getPadDisplayColor(button, groupIndex = 0) {
+  const rawBorder = String(button?.borderColor || '#405a73').trim();
+  const usesDefaultTheme = !button?.borderColor || ['#405a73','#182838','#000000','#000'].includes(rawBorder.toLowerCase());
+  return usesDefaultTheme
+    ? DEFAULT_PAD_PALETTE[((Math.max(1, Number(button?.slot || groupIndex + 1)) - 1) % DEFAULT_PAD_PALETTE.length)]
+    : normalizeHexColor(rawBorder);
+}
+function isConfiguredPadForPalette(button) {
+  if (button?.sourceType === 'track') return Boolean(getTrack(button.sourceId));
+  if (button?.sourceType === 'playlist') {
+    const playlist = getPlaylist(button.sourceId);
+    return Boolean(playlist && (playlist.trackIds || []).length);
+  }
+  return false;
+}
+function getConfiguredPadColors() {
+  const colors = [];
+  const addGroupColors = (pads) => pads.forEach((button, index) => colors.push(getPadDisplayColor(button, index)));
+  (state?.presets || []).forEach((preset) => {
+    const configured = (preset.buttons || []).filter(isConfiguredPadForPalette);
+    addGroupColors(configured.filter((button) => !isListLikePad(button)));
+    addGroupColors(configured.filter((button) => isListLikePad(button)));
+  });
+  return [...new Set(colors.map((color) => normalizeHexColor(color)))];
+}
+function getButtonDisplayColor(button) {
+  const preset = state?.presets?.find((item) => (item.buttons || []).some((pad) => pad.id === button.id));
+  if (!preset) return getPadDisplayColor(button, 0);
+  const configured = (preset.buttons || []).filter(isConfiguredPadForPalette);
+  const group = configured.filter((pad) => isListLikePad(pad) === isListLikePad(button));
+  const index = group.findIndex((pad) => pad.id === button.id);
+  return getPadDisplayColor(button, index >= 0 ? index : Math.max(0, Number(button.slot || 1) - 1));
+}
 // A single audio file longer than 30 minutes is shown and ordered in the LIST group.
 // The underlying source remains a single file, so playback and editing stay intact.
 function isListLikePad(button) {
@@ -564,10 +603,7 @@ function renderBoard() {
     const sourceLabel = longAudio ? `AUDIO LUNGO · ${formatTime(track.duration)}` : (track?.title || (playlist ? `${playlist.trackIds.length} TRACCE` : 'CONFIGURA AUDIO'));
     const playing = Boolean(channel && !channel.paused);
     const disabled = button.enabled === false;
-    const defaultPalette = ['#b8e63f','#f4df38','#4d9bea','#53d96b','#f2a83b','#50cbd5','#a7df42','#e45f73','#75b9f1','#b9e34a','#f0d54e','#70d66b'];
-    const rawBorder = button.borderColor || '#405a73';
-    const usesDefaultTheme = !button.borderColor || ['#405a73','#405A73','#182838','#000000','#000'].includes(rawBorder);
-    const border = usesDefaultTheme ? defaultPalette[((Math.max(1, Number(button.slot || index + 1)) - 1) % defaultPalette.length)] : rawBorder;
+    const border = getPadDisplayColor(button, index);
     const alpha = (state.settings.buttonTransparency ?? 100) / 100;
     const classes = ['sound-pad', listLike ? 'playlist-pad' : (track ? 'track-pad' : 'unassigned-pad'), playing ? 'playing' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : '', disabled ? 'disabled-pad' : ''].filter(Boolean).join(' ');
     const sourceState = disabled ? 'DISATTIVATO' : (track?.missing ? 'FILE DA COLLEGARE' : (listLike ? 'LIST' : 'AUDIO TRACK'));
@@ -812,7 +848,7 @@ function openButtonEditor(buttonId) {
     <div class="field"><label>NOME DEL TASTO</label><input id="edit-pad-label" maxlength="55" value="${escapeHtml(button.label)}" placeholder="es. Ingresso squadra"></div>
     <div class="form-grid">
       <div class="field"><label>TIPO DI CONTENUTO</label><select id="edit-pad-type"><option value="">Nessuno</option><option value="track" ${button.sourceType === 'track' ? 'selected' : ''}>Brano singolo</option><option value="playlist" ${button.sourceType === 'playlist' ? 'selected' : ''}>Playlist</option></select></div>
-      <div class="field"><label>COLORE BORDO</label><input id="edit-pad-color" type="color" value="${escapeHtml(button.borderColor || '#405a73')}"></div>
+      <div class="field full pad-color-field"><label>COLORE TASTO</label><div class="pad-color-picker"><div class="pad-color-palette" id="edit-pad-color-palette" role="group" aria-label="Colori già utilizzati nei tasti">${(() => { const selected = getButtonDisplayColor(button); const colors = getConfiguredPadColors(); if (!colors.includes(selected)) colors.unshift(selected); return colors.map((color) => `<button type="button" class="pad-color-swatch${color === selected ? ' selected' : ''}" data-pad-color="${color}" style="--swatch-color:${color}" title="${color}" aria-label="Seleziona colore ${color}" aria-pressed="${color === selected ? 'true' : 'false'}"><span>${color.toUpperCase()}</span></button>`).join(''); })()}</div><div class="pad-color-custom"><input id="edit-pad-color" class="pad-color-input" type="color" value="${escapeHtml(getButtonDisplayColor(button))}" aria-label="Scegli un colore personalizzato"><span>ALTRO COLORE</span></div></div><p class="hint">La palette raccoglie automaticamente tutti i colori attualmente applicati ai tasti configurati, in tutti i preset.</p></div>
       <div class="field full" id="pad-track-field">
         <label>BRANO AUDIO</label>
         <select id="edit-pad-track"><option value="">Seleziona un brano…</option>${state.tracks.map((track) => `<option value="${track.id}" ${button.sourceType === 'track' && currentSource === track.id ? 'selected' : ''}>${escapeHtml(track.title)}${track.missing ? ' · FILE DA COLLEGARE' : ''}</option>`).join('')}</select>
@@ -836,6 +872,23 @@ function openButtonEditor(buttonId) {
     <div class="field" style="margin-top:12px"><label>INTERVALLO ANTI-DOPPIO TOCCO (ms)</label><input id="edit-pad-delay" type="number" min="0" max="5000" step="50" value="${button.reclickDelay || 850}"></div>
     <p class="hint">Il FADE OUT del tasto si applica quando lo fermi manualmente. Il fade-out del singolo brano a fine riproduzione si imposta in MODIFICA BRANO.</p>
   `, {wide: true, fullscreen: true, footerHtml: `${button.sourceType && button.sourceId ? '<button class="btn btn-quiet modal-actions-left" id="queue-this-pad">AGGIUNGI ALLA CODA</button>' : ''}<button class="btn btn-quiet" id="duplicate-pad">DUPLICA TASTO</button><button class="btn btn-danger" id="delete-any-pad">ELIMINA TASTO</button><button class="btn btn-quiet" data-close-modal>ANNULLA</button><button class="btn btn-primary" id="save-pad-edit">SALVA TASTO</button>`});
+  const padColorInput = $('#edit-pad-color', modal);
+  const refreshPadColorSelection = () => {
+    const selected = normalizeHexColor(padColorInput.value);
+    $$('.pad-color-swatch', modal).forEach((swatch) => {
+      const active = normalizeHexColor(swatch.dataset.padColor) === selected;
+      swatch.classList.toggle('selected', active);
+      swatch.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  };
+  $$('.pad-color-swatch', modal).forEach((swatch) => swatch.addEventListener('click', () => {
+    padColorInput.value = normalizeHexColor(swatch.dataset.padColor);
+    refreshPadColorSelection();
+  }));
+  padColorInput.addEventListener('input', refreshPadColorSelection);
+  padColorInput.addEventListener('change', refreshPadColorSelection);
+  refreshPadColorSelection();
+
   const typeSelect = $('#edit-pad-type', modal);
   const trackSelect = $('#edit-pad-track', modal);
   const updateSourceFields = () => {

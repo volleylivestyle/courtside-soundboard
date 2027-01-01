@@ -177,8 +177,8 @@ html,body{background:#242a2f;color:#f5f6f7}
 
 
 /* CourtSide 1.6.0 — separate single-track and playlist pad groups */
-#app[data-active-view="board"] .sound-pad.track-pad{border-color:#d7ad45!important;box-shadow:inset 0 1px 1px rgba(255,255,255,.55),0 2px 3px rgba(0,0,0,.42),inset 0 0 0 1px rgba(215,173,69,.22)}
-#app[data-active-view="board"] .sound-pad.playlist-pad{border-color:#58a9df!important;box-shadow:inset 0 1px 1px rgba(255,255,255,.55),0 2px 3px rgba(0,0,0,.42),inset 0 0 0 1px rgba(88,169,223,.22)}
+#app[data-active-view="board"] .sound-pad.track-pad{border-color:var(--pad-border)!important;box-shadow:inset 0 1px 1px rgba(255,255,255,.55),0 2px 3px rgba(0,0,0,.42),inset 0 0 0 1px rgba(255,255,255,.10)}
+#app[data-active-view="board"] .sound-pad.playlist-pad{border-color:var(--pad-border)!important;box-shadow:inset 0 1px 1px rgba(255,255,255,.55),0 2px 3px rgba(0,0,0,.42),inset 0 0 0 1px rgba(255,255,255,.10)}
 #app[data-active-view="board"] .sound-pad.playlist-pad .pad-type{font-weight:1000;color:#153a55;background:rgba(222,242,255,.78);border-radius:4px;padding:2px 6px;letter-spacing:.8px}
 #app[data-active-view="board"] .sound-pad.track-pad .pad-type{font-weight:1000;color:#4f3d09;background:rgba(255,244,197,.8);border-radius:4px;padding:2px 6px;letter-spacing:.5px}
 #app[data-active-view="board"] .board-legend{display:none!important}
@@ -555,4 +555,57 @@ html,body{background:#242a2f;color:#f5f6f7}
     min-width: 27px !important;
     font-size: 25px !important;
   }
+}
+
+
+/* CourtSide 2.4.1 — palette riutilizzabile dai colori presenti nei pad configurati. */
+.pad-color-field .pad-color-picker{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 92px;
+  gap:12px;
+  align-items:start;
+}
+.pad-color-palette{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:7px;
+  max-height:154px;
+  overflow:auto;
+  padding:4px 3px 7px;
+  border:1px solid #34495e;
+  border-radius:8px;
+  background:rgba(10,20,30,.28);
+}
+.pad-color-swatch{
+  position:relative;
+  min-width:35px;
+  height:35px;
+  display:grid;
+  place-items:center;
+  padding:3px;
+  border:2px solid rgba(220,232,242,.3);
+  border-radius:7px;
+  background:var(--swatch-color);
+  box-shadow:inset 0 1px 2px rgba(255,255,255,.28),0 1px 3px rgba(0,0,0,.24);
+  color:#101820;
+  transition:transform .12s,border-color .12s,box-shadow .12s;
+}
+.pad-color-swatch span{font-size:7px;font-weight:900;letter-spacing:-.15px;text-shadow:0 1px 1px rgba(255,255,255,.3);opacity:.88}
+.pad-color-swatch:hover{transform:translateY(-1px);border-color:#fff}
+.pad-color-swatch.selected{
+  border:3px solid #fff;
+  outline:2px solid #e78d4d;
+  outline-offset:1px;
+  box-shadow:0 0 0 3px rgba(231,141,77,.18),inset 0 1px 2px rgba(255,255,255,.35);
+}
+.pad-color-custom{display:grid;justify-items:center;gap:6px;padding:3px;border-left:1px solid rgba(150,170,190,.18)}
+.pad-color-custom .pad-color-input{width:58px;height:48px!important;padding:3px!important;border-radius:8px;cursor:pointer}
+.pad-color-custom span{font-size:8px;letter-spacing:.55px;font-weight:900;color:#a8b8c6;text-align:center}
+@media(max-width:560px){
+  .pad-color-field .pad-color-picker{grid-template-columns:minmax(0,1fr) 75px;gap:7px}
+  .pad-color-palette{gap:6px;max-height:180px}
+  .pad-color-swatch{min-width:32px;height:32px}
+  .pad-color-swatch span{font-size:6px}
+  .pad-color-custom .pad-color-input{width:48px;height:42px!important}
 }
