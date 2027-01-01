@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '2.4.1';
+const APP_VERSION = '2.4.2';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -40,7 +40,6 @@ let tempButtons = new Map();
 let suppressPadClick = false;
 let editMode = false;
 let deferredInstallPrompt = null;
-let draggingButtonId = null;
 let activeTrackFilter = 'all';
 let currentView = 'board';
 let audioUrls = new Map();
@@ -160,52 +159,87 @@ function isListLikePad(button) {
   const track = getTrack(button.sourceId);
   return Number(track?.duration || 0) > LONG_AUDIO_LIST_THRESHOLD_SECONDS;
 }
-function sortPresetButtonsByType(preset) {
+function isPositionedPad(button) {
+  return isConfiguredPadForPalette(button) || Boolean(button?.custom && !button.sourceId);
+}
+function padGridGroup(button) { return isListLikePad(button) ? 'lists' : 'tracks'; }
+function getPadGridColumns() {
+  return window.matchMedia?.('(max-width: 560px)').matches ? 3 : 7;
+}
+function firstFreeGridPosition(preset, groupName) {
+  const used = new Set((preset?.buttons || [])
+    .filter((button) => isPositionedPad(button) && padGridGroup(button) === groupName)
+    .map((button) => Number(button.gridPosition))
+    .filter((position) => Number.isInteger(position) && position >= 0));
+  let position = 0;
+  while (used.has(position)) position += 1;
+  return position;
+}
+function ensurePresetGridPositions(preset) {
   if (!preset || !Array.isArray(preset.buttons)) return false;
-  const before = preset.buttons;
-  const ordered = [
-    ...before.filter((button) => !isListLikePad(button)),
-    ...before.filter((button) => isListLikePad(button))
-  ];
-  const changed = ordered.some((button, index) => button.id !== before[index]?.id);
-  if (changed) preset.buttons = ordered;
+  let changed = false;
+  for (const groupName of ['tracks', 'lists']) {
+    const members = preset.buttons.filter((button) => isPositionedPad(button) && padGridGroup(button) === groupName);
+    const used = new Set();
+    for (const button of members) {
+      const current = button.gridPosition === null || button.gridPosition === '' ? NaN : Number(button.gridPosition);
+      if (Number.isInteger(current) && current >= 0 && !used.has(current)) {
+        used.add(current);
+        continue;
+      }
+      let next = 0;
+      while (used.has(next)) next += 1;
+      if (button.gridPosition !== next) {
+        button.gridPosition = next;
+        changed = true;
+      }
+      used.add(next);
+    }
+  }
   return changed;
 }
-async function reorderPadByLongPress(sourceId, targetId, targetAfter = false) {
-  const preset = activePreset();
-  if (!preset || sourceId === targetId) return false;
-  const source = preset.buttons.find((button) => button.id === sourceId);
-  const target = preset.buttons.find((button) => button.id === targetId);
-  if (!source || !target) return false;
-
-  // Keep the two permanent groups: individual tracks first, LIST buttons last.
-  const tracks = preset.buttons.filter((button) => !isListLikePad(button));
-  const lists = preset.buttons.filter((button) => isListLikePad(button));
-  const isList = isListLikePad(source);
-  const group = isList ? lists : tracks;
-  const targetIsList = isListLikePad(target);
-  const from = group.findIndex((button) => button.id === sourceId);
-  if (from < 0) return false;
-
-  let insertion;
-  if (isList && !targetIsList) {
-    // Dropping a LIST button over a song moves it to the start of the LIST group.
-    insertion = 0;
-  } else if (!isList && targetIsList) {
-    // Dropping a song over a LIST button moves it to the end of the song group.
-    insertion = tracks.length;
-  } else {
-    const targetIndex = group.findIndex((button) => button.id === targetId);
-    if (targetIndex < 0) return false;
-    insertion = targetIndex + (targetAfter ? 1 : 0);
+function sortPresetButtonsByType(preset) {
+  if (!preset || !Array.isArray(preset.buttons)) return false;
+  let changed = ensurePresetGridPositions(preset);
+  const before = preset.buttons;
+  const positionOf = (button) => Number.isInteger(Number(button.gridPosition)) ? Number(button.gridPosition) : Number.MAX_SAFE_INTEGER;
+  const ordered = [
+    ...before.filter((button) => !isListLikePad(button)).sort((a, b) => positionOf(a) - positionOf(b)),
+    ...before.filter((button) => isListLikePad(button)).sort((a, b) => positionOf(a) - positionOf(b))
+  ];
+  if (ordered.some((button, index) => button.id !== before[index]?.id)) {
+    preset.buttons = ordered;
+    changed = true;
   }
+  return changed;
+}
+async function movePadToGridPosition(sourceId, targetGroup, targetPosition) {
+  const preset = activePreset();
+  if (!preset) return false;
+  ensurePresetGridPositions(preset);
+  const source = preset.buttons.find((button) => button.id === sourceId);
+  const position = Number(targetPosition);
+  if (!source || !Number.isInteger(position) || position < 0) return false;
 
-  const [moved] = group.splice(from, 1);
-  if (from < insertion) insertion -= 1;
-  insertion = Math.max(0, Math.min(insertion, group.length));
-  group.splice(insertion, 0, moved);
-  preset.buttons = [...tracks, ...lists];
-  preset.buttons.forEach((button, index) => { button.slot = index + 1; });
+  const sourceGroup = padGridGroup(source);
+  if (sourceGroup !== targetGroup) {
+    toast('I tasti BRANO e LIST restano nel rispettivo riquadro.', 'error');
+    return false;
+  }
+  const sourcePosition = Number(source.gridPosition);
+  if (sourcePosition === position) return false;
+
+  const groupMembers = preset.buttons.filter((button) => isPositionedPad(button) && padGridGroup(button) === sourceGroup);
+  const occupant = groupMembers.find((button) => button.id !== sourceId && Number(button.gridPosition) === position);
+  if (occupant) occupant.gridPosition = sourcePosition; // Occupied cell: swap only these two pads.
+  source.gridPosition = position; // Empty cell: move only the dragged pad; leave every other pad fixed.
+
+  // Keep the data array grouped for existing library/editor routines, but never
+  // renumber slots or compact the stored grid positions.
+  preset.buttons = [
+    ...preset.buttons.filter((button) => !isListLikePad(button)),
+    ...preset.buttons.filter((button) => isListLikePad(button))
+  ];
   await persist();
   renderBoard();
   return true;
@@ -259,6 +293,7 @@ async function duplicatePad(buttonId) {
   const copy = clone(button);
   copy.id = uid('pad');
   copy.slot = Math.max(0, ...preset.buttons.map((item) => Number(item.slot) || 0)) + 1;
+  copy.gridPosition = firstFreeGridPosition(preset, padGridGroup(copy));
   copy.custom = true;
   copy.label = `${button.label || `PAD ${button.slot || ''}`} (copia)`.trim();
   copy.usedCount = 0;
@@ -593,7 +628,9 @@ function renderBoard() {
     ? '<div class="empty-board-prompt">PRESET VUOTO</div>'
     : '';
 
-  const renderPad = (button, index) => {
+  const columns = getPadGridColumns();
+  const gridCellStyle = (position) => `grid-column:${(position % columns) + 1};grid-row:${Math.floor(position / columns) + 1};`;
+  const renderPad = (button, position, groupName) => {
     const channel = players.get(button.id);
     const track = button.sourceType === 'track' ? getTrack(button.sourceId) : null;
     const playlist = button.sourceType === 'playlist' ? getPlaylist(button.sourceId) : null;
@@ -603,11 +640,11 @@ function renderBoard() {
     const sourceLabel = longAudio ? `AUDIO LUNGO · ${formatTime(track.duration)}` : (track?.title || (playlist ? `${playlist.trackIds.length} TRACCE` : 'CONFIGURA AUDIO'));
     const playing = Boolean(channel && !channel.paused);
     const disabled = button.enabled === false;
-    const border = getPadDisplayColor(button, index);
+    const border = getPadDisplayColor(button, position);
     const alpha = (state.settings.buttonTransparency ?? 100) / 100;
     const classes = ['sound-pad', listLike ? 'playlist-pad' : (track ? 'track-pad' : 'unassigned-pad'), playing ? 'playing' : '', button.custom ? 'custom-pad' : '', button.size === 'wide' ? 'size-wide' : '', button.size === 'large' ? 'size-large' : '', disabled ? 'disabled-pad' : ''].filter(Boolean).join(' ');
     const sourceState = disabled ? 'DISATTIVATO' : (track?.missing ? 'FILE DA COLLEGARE' : (listLike ? 'LIST' : 'AUDIO TRACK'));
-    return `<div class="${classes}" role="button" tabindex="0" data-pad-id="${button.id}" draggable="${editMode}" style="--pad-border:${hexToRgba(border,alpha)};--pad-bg:${hexToRgba(border,Math.min(.92, .76 * alpha))}" aria-label="${escapeHtml(title)}">
+    return `<div class="${classes}" role="button" tabindex="0" data-pad-id="${button.id}" data-grid-group="${groupName}" data-grid-position="${position}" draggable="false" style="${gridCellStyle(position)};--pad-border:${hexToRgba(border,alpha)};--pad-bg:${hexToRgba(border,Math.min(.92, .76 * alpha))}" aria-label="${escapeHtml(title)}">
       <div class="pad-top">${playing ? '<span class="pad-state">PLAYING</span>' : (disabled ? '<span class="pad-state">DISABLED</span>' : (channel?.paused ? '<span class="pad-state">PAUSED</span>' : ''))}</div>
       ${editMode ? `<button type="button" class="pad-menu" data-pad-menu="${button.id}" aria-label="Modifica pad">⋮</button>` : ''}
       <div><div class="pad-name">${escapeHtml(title)}</div><div class="pad-source">${escapeHtml(sourceLabel)}</div></div>
@@ -617,15 +654,28 @@ function renderBoard() {
 
   const trackButtons = visibleButtons.filter((button) => !isListLikePad(button));
   const listButtons = visibleButtons.filter((button) => isListLikePad(button));
-  const addTrackPad = editMode ? `<button class="sound-pad empty add-pad" type="button" data-add-custom-pad="track"><div class="pad-top"></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi brano singolo</div></div><div class="pad-bottom"><span class="pad-type">BRANO</span><span class="pad-play">＋</span></div></button>` : '';
-  const addListPad = editMode ? `<button class="sound-pad empty add-pad" type="button" data-add-custom-pad="playlist"><div class="pad-top"></div><div><div class="pad-name">NUOVO TASTO LIST</div><div class="pad-source">Associa una playlist</div></div><div class="pad-bottom"><span class="pad-type">LIST</span><span class="pad-play">＋</span></div></button>` : '';
+  const renderGroupCells = (groupButtons, groupName, addPadMarkup) => {
+    const byPosition = new Map(groupButtons.map((button) => [Number(button.gridPosition), button]));
+    const addPosition = editMode ? firstFreeGridPosition(preset, groupName) : -1;
+    const lastPosition = Math.max(-1, ...byPosition.keys(), addPosition);
+    let html = '';
+    for (let position = 0; position <= lastPosition; position += 1) {
+      const button = byPosition.get(position);
+      if (button) html += renderPad(button, position, groupName);
+      else if (editMode && position === addPosition) html += addPadMarkup.replace(' data-grid-style=""', ` data-grid-group="${groupName}" data-grid-position="${position}" style="${gridCellStyle(position)}"`);
+      else html += `<div class="pad-slot-empty" data-grid-group="${groupName}" data-grid-position="${position}" style="${gridCellStyle(position)}" aria-hidden="true"></div>`;
+    }
+    return html;
+  };
+  const addTrackPad = `<button class="sound-pad empty add-pad" type="button" data-add-custom-pad="track" data-grid-style=""><div class="pad-top"></div><div><div class="pad-name">NUOVO PAD</div><div class="pad-source">Aggiungi brano singolo</div></div><div class="pad-bottom"><span class="pad-type">BRANO</span><span class="pad-play">＋</span></div></button>`;
+  const addListPad = `<button class="sound-pad empty add-pad" type="button" data-add-custom-pad="playlist" data-grid-style=""><div class="pad-top"></div><div><div class="pad-name">NUOVO TASTO LIST</div><div class="pad-source">Associa una playlist</div></div><div class="pad-bottom"><span class="pad-type">LIST</span><span class="pad-play">＋</span></div></button>`;
   const trackSection = (trackButtons.length || editMode) ? `
     <section class="pad-group-box pad-group-tracks" aria-label="Brani singoli">
-      <div class="pad-group-grid">${trackButtons.map(renderPad).join('')}${addTrackPad}</div>
+      <div class="pad-group-grid" data-pad-grid-group="tracks">${renderGroupCells(trackButtons, 'tracks', addTrackPad)}</div>
     </section>` : '';
   const listSection = (listButtons.length || editMode) ? `
     <section class="pad-group-box pad-group-lists" aria-label="Playlist e audio lunghi">
-      <div class="pad-group-grid">${listButtons.map(renderPad).join('')}${addListPad}${(!listButtons.length && !editMode) ? '<div class="pad-group-empty"></div>' : ''}</div>
+      <div class="pad-group-grid" data-pad-grid-group="lists">${renderGroupCells(listButtons, 'lists', addListPad)}</div>
     </section>` : '';
 
   grid.innerHTML = `${emptyBoardHint}${trackSection}${listSection}`;
@@ -940,6 +990,7 @@ function addCustomPad(initialType = 'track') {
   const preset = activePreset();
   const nextSlot = Math.max(0, ...preset.buttons.map((button) => Number(button.slot) || 0)) + 1;
   const button = defaultButton(nextSlot); button.custom = true; button.sourceType = initialType === 'playlist' ? 'playlist' : 'track'; button.sourceId = '';
+  button.gridPosition = firstFreeGridPosition(preset, padGridGroup(button));
   button.label = initialType === 'playlist' ? 'NUOVO TASTO LIST' : `NUOVO PAD ${preset.buttons.filter((item) => item.custom).length + 1}`;
   preset.buttons.push(button); sortPresetButtonsByType(preset); persist().then(() => { renderBoard(); openButtonEditor(button.id); });
 }
@@ -1654,8 +1705,7 @@ function bindEvents() {
     const queueRemove = event.target.closest('[data-queue-remove]'); if (queueRemove) { state.queue = state.queue.filter((item) => item.id !== queueRemove.dataset.queueRemove); await persist(); renderNowPlaying(); return; }
   });
 
-  // Presentation gesture: short tap = play/stop; hold then drag = reorder.
-  // In edit mode, a tap still opens the pad editor and native drag-and-drop remains available.
+  // Short tap = play/stop (or opens the editor in MODIFICA); long press then drag = move to an exact fixed grid cell.
   const grid = $('#soundboard-grid');
   const LONG_PRESS_MS = 800;
   const MOVE_CANCEL_PX = 12;
@@ -1664,28 +1714,57 @@ function bindEvents() {
   let clickSuppressionTimer = 0;
 
   const clearHoldVisuals = () => {
-    grid.querySelectorAll('.long-press-armed,.drop-target,.drop-before,.drop-after').forEach((node) => {
-      node.classList.remove('long-press-armed', 'drop-target', 'drop-before', 'drop-after');
-    });
+    grid.querySelectorAll('.long-press-armed,.drop-target,.drop-before,.drop-after,.drop-slot-target,.invalid-drop-target')
+      .forEach((node) => node.classList.remove('long-press-armed', 'drop-target', 'drop-before', 'drop-after', 'drop-slot-target', 'invalid-drop-target'));
+    grid.querySelectorAll('.pad-grid-drag-active').forEach((node) => node.classList.remove('pad-grid-drag-active'));
+  };
+  const removeSpareDropSlots = () => grid.querySelectorAll('.pad-drag-spare-slot').forEach((node) => node.remove());
+  const clearHoldState = () => {
+    clearHoldVisuals();
+    removeSpareDropSlots();
+  };
+  const addSpareDropSlots = (groupName) => {
+    const groupGrid = grid.querySelector(`[data-pad-grid-group="${groupName}"]`);
+    if (!groupGrid) return;
+    groupGrid.classList.add('pad-grid-drag-active');
+    const columns = getPadGridColumns();
+    const occupiedPads = [...groupGrid.querySelectorAll('[data-pad-id][data-grid-position]')];
+    const maxPosition = occupiedPads.reduce((max, pad) => Math.max(max, Number(pad.dataset.gridPosition) || 0), -1);
+    const lastRow = Math.max(0, Math.floor(Math.max(0, maxPosition) / columns));
+    const endPosition = (lastRow + 2) * columns - 1; // finish the current row and expose one full row after it
+    for (let position = 0; position <= endPosition; position += 1) {
+      if (groupGrid.querySelector(`[data-grid-position="${position}"]`)) continue;
+      const slot = document.createElement('div');
+      slot.className = 'pad-slot-empty pad-drag-spare-slot';
+      slot.dataset.gridGroup = groupName;
+      slot.dataset.gridPosition = String(position);
+      slot.style.gridColumn = String((position % columns) + 1);
+      slot.style.gridRow = String(Math.floor(position / columns) + 1);
+      slot.setAttribute('aria-hidden', 'true');
+      groupGrid.append(slot);
+    }
   };
   const cancelHold = () => {
     clearTimeout(holdTimer);
     holdTimer = 0;
-    clearHoldVisuals();
+    clearHoldState();
     holdState = null;
   };
   const beginHold = (pad, x, y, inputType, pointerId = null) => {
     if (!pad || pad.classList.contains('empty')) return;
     cancelHold();
+    const sourceGroup = pad.dataset.gridGroup;
+    const sourcePosition = Number(pad.dataset.gridPosition);
     holdState = {
       id: pad.dataset.padId, pad, startX: x, startY: y,
-      inputType, pointerId, active: false, moved: false,
-      targetId: pad.dataset.padId, targetAfter: false
+      inputType, pointerId, active: false, moved: false, invalidDrop: false,
+      sourceGroup, sourcePosition, targetGroup: sourceGroup, targetPosition: sourcePosition
     };
     holdTimer = window.setTimeout(() => {
       if (!holdState) return;
       holdState.active = true;
       holdState.pad.classList.add('long-press-armed');
+      addSpareDropSlots(sourceGroup);
       if (navigator.vibrate) navigator.vibrate(24);
       if (inputType === 'pointer' && pointerId != null) {
         try { holdState.pad.setPointerCapture(pointerId); } catch {}
@@ -1694,27 +1773,28 @@ function bindEvents() {
   };
   const updateHoldTarget = (x, y) => {
     if (!holdState?.active) return;
-    const targetElement = document.elementFromPoint(x, y)?.closest('[data-pad-id]');
+    const targetElement = document.elementFromPoint(x, y)?.closest('[data-grid-group][data-grid-position]');
     clearHoldVisuals();
     holdState.pad.classList.add('long-press-armed');
-    if (!targetElement || targetElement.classList.contains('empty')) {
-      holdState.targetId = holdState.id;
+    if (!targetElement) {
       holdState.moved = false;
+      holdState.invalidDrop = false;
       return;
     }
-    const targetId = targetElement.dataset.padId;
-    if (targetId === holdState.id) {
-      holdState.targetId = holdState.id;
+    const targetGroup = targetElement.dataset.gridGroup;
+    const targetPosition = Number(targetElement.dataset.gridPosition);
+    if (!Number.isInteger(targetPosition) || targetPosition < 0) return;
+    if (targetGroup !== holdState.sourceGroup) {
       holdState.moved = false;
+      holdState.invalidDrop = true;
+      targetElement.classList.add('invalid-drop-target');
       return;
     }
-    const rect = targetElement.getBoundingClientRect();
-    const horizontal = rect.width >= rect.height;
-    const after = horizontal ? x > rect.left + rect.width / 2 : y > rect.top + rect.height / 2;
-    holdState.targetId = targetId;
-    holdState.targetAfter = after;
-    holdState.moved = true;
-    targetElement.classList.add('drop-target', after ? 'drop-after' : 'drop-before');
+    holdState.targetGroup = targetGroup;
+    holdState.targetPosition = targetPosition;
+    holdState.invalidDrop = false;
+    holdState.moved = targetPosition !== holdState.sourcePosition;
+    if (holdState.moved) targetElement.classList.add(targetElement.classList.contains('sound-pad') ? 'drop-target' : 'drop-slot-target');
   };
   const finishHold = async (x, y, cancelled = false) => {
     if (!holdState) return;
@@ -1725,14 +1805,16 @@ function bindEvents() {
       suppressPadClick = true;
       clearTimeout(clickSuppressionTimer);
       clickSuppressionTimer = window.setTimeout(() => { suppressPadClick = false; }, 900);
-      if (finished.moved && finished.targetId !== finished.id) {
-        const changed = await reorderPadByLongPress(finished.id, finished.targetId, finished.targetAfter);
-        if (changed) toast('Tasto spostato.', 'success');
+      if (finished.invalidDrop) {
+        toast('Non puoi spostare un tasto da BRANI a LIST o viceversa.', 'error');
+      } else if (finished.moved) {
+        const changed = await movePadToGridPosition(finished.id, finished.targetGroup, finished.targetPosition);
+        if (changed) toast('Tasto spostato nella posizione scelta.', 'success');
       } else {
-        toast('Tieni premuto e trascina il tasto sopra un altro per spostarlo.');
+        toast('Trascina il tasto su una cella vuota o su un altro tasto per scambiarli.');
       }
     }
-    clearHoldVisuals();
+    clearHoldState();
     holdState = null;
     holdTimer = 0;
   };
@@ -1797,21 +1879,7 @@ function bindEvents() {
     if (holdState?.inputType === 'touch') cancelHold();
   }, {passive: true});
 
-  // Native drag remains available inside Edit mode for mouse users.
-  grid.addEventListener('dragstart', (event) => {
-    if (!editMode) return event.preventDefault();
-    const pad = event.target.closest('[data-pad-id]'); if (!pad) return event.preventDefault();
-    draggingButtonId = pad.dataset.padId; event.dataTransfer.effectAllowed = 'move';
-  });
-  grid.addEventListener('dragover', (event) => { if (editMode && event.target.closest('[data-pad-id]')) event.preventDefault(); });
-  grid.addEventListener('drop', async (event) => {
-    if (!editMode || !draggingButtonId) return;
-    const target = event.target.closest('[data-pad-id]'); if (!target) return;
-    event.preventDefault();
-    const changed = await reorderPadByLongPress(draggingButtonId, target.dataset.padId, false);
-    if (changed) toast('Tasto spostato.', 'success');
-    draggingButtonId = null;
-  });
+  // Mouse, pen and Android touch all use the same long-press-to-position gesture.
 
   $$('.filter-pill').forEach((button) => button.addEventListener('click', () => {
     activeTrackFilter = button.dataset.trackFilter; $$('.filter-pill').forEach((pill) => pill.classList.toggle('active', pill === button)); renderLibrary();

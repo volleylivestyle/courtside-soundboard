@@ -609,3 +609,65 @@ html,body{background:#242a2f;color:#f5f6f7}
   .pad-color-swatch span{font-size:6px}
   .pad-color-custom .pad-color-input{width:48px;height:42px!important}
 }
+
+
+/* CourtSide 2.4.2 — coordinate-based pad placement: slots stay fixed, no automatic compaction. */
+#app[data-active-view="board"] .pad-group-grid{
+  grid-auto-flow: row!important;
+  grid-auto-columns: minmax(0,1fr);
+}
+#app[data-active-view="board"] .pad-group-grid > .sound-pad[data-grid-position],
+#app[data-active-view="board"] .pad-group-grid > .pad-slot-empty{
+  grid-area: auto;
+}
+#app[data-active-view="board"] .pad-group-grid > .pad-slot-empty{
+  display:block;
+  min-width:0;
+  min-height:108px;
+  border:2px dashed transparent;
+  border-radius:9px;
+  background:transparent;
+  pointer-events:auto;
+}
+#app[data-active-view="board"] .pad-group-grid > .pad-slot-empty.drop-slot-target{
+  border-color:#7de0b0!important;
+  background:rgba(125,224,176,.14)!important;
+  box-shadow:inset 0 0 0 2px rgba(125,224,176,.16),0 0 0 2px rgba(125,224,176,.16);
+}
+#app[data-active-view="board"] .pad-group-grid > .pad-slot-empty.invalid-drop-target{
+  border-color:#f17676!important;
+  background:rgba(241,118,118,.13)!important;
+}
+#app[data-active-view="board"] .pad-group-grid > .sound-pad.drop-target{
+  outline:3px solid #7de0b0!important;
+  outline-offset:2px;
+  filter:brightness(1.13);
+}
+#app[data-active-view="board"] .pad-group-grid > .sound-pad.invalid-drop-target{
+  outline:3px solid #f17676!important;
+  outline-offset:2px;
+}
+#app[data-active-view="board"] .pad-group-grid > .sound-pad.long-press-armed{
+  outline:3px solid #ffc45f;
+  outline-offset:2px;
+  z-index:5;
+  touch-action:none;
+}
+@media(max-width:560px){
+  #app[data-active-view="board"] .pad-group-grid > .pad-slot-empty{min-height:100px}
+}
+
+#app[data-active-view="board"] .pad-group-grid.pad-grid-drag-active > .pad-slot-empty{
+  border-color:rgba(125,224,176,.28);
+  background:rgba(125,224,176,.035);
+}
+#app[data-active-view="board"] .pad-group-grid.pad-grid-drag-active > .pad-slot-empty.drop-slot-target{
+  border-color:#7de0b0!important;
+  background:rgba(125,224,176,.18)!important;
+}
+#app[data-active-view="board"] .pad-group-grid > .sound-pad.drop-slot-target,
+#app[data-active-view="board"] .pad-group-grid > .sound-pad.drop-target{
+  outline:3px solid #7de0b0!important;
+  outline-offset:2px;
+  filter:brightness(1.13);
+}
