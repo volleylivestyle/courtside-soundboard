@@ -1,7 +1,7 @@
 /* CourtSide Soundboard — local-first progressive web app */
 'use strict';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 const DB_NAME = 'courtside-soundboard-db';
 const DB_VERSION = 1;
 const STANDARD_BUTTONS = 40;
@@ -982,31 +982,35 @@ function updateAllSportsLinkerModal(modal) {
   const done = groups.length === 0;
   const complete = modal.querySelector('#allsports-link-complete');
   if (complete) complete.classList.toggle('hidden', !done);
-  const buttons = modal.querySelectorAll('[data-allsports-folder], [data-allsports-files]');
+  const buttons = modal.querySelectorAll('[data-allsports-folder], [data-allsports-download]');
   buttons.forEach((button) => button.disabled = done);
 }
 async function openAllSportsAudioLinker() {
   const groups = allSportsAudioGroups();
   if (!groups.length) return toast('Tutti i file audio sono già collegati.', 'success');
   const modal = openModal('Collega i brani originali', `
-    <div class="modal-note">La configurazione è stata importata. Gli XML indicano i percorsi originali, ma non contengono la musica. Per collegare automaticamente i file presenti sul tablet, scegli prima la cartella <strong>Music</strong> e poi la cartella <strong>Download</strong>. Puoi ripetere la selezione: i file già riconosciuti non verranno duplicati.</div>
-    <div class="playlist-card" style="margin-bottom:10px"><div class="card-kicker">STATO IMPORTAZIONE</div><h3 id="allsports-linked-count">${groups.length} file da collegare</h3><div id="allsports-missing-list" class="track-pick-list">${groups.slice(0,8).map((item) => `<div class="track-pick"><span>${escapeHtml(item.filename)}</span><small>${escapeHtml(item.sourcePath.replace('/storage/emulated/0/',''))}</small></div>`).join('')}${groups.length>8?`<div class="hint">…e altri ${groups.length-8} file</div>`:''}</div></div>
+    <div class="modal-note">La configurazione è stata importata. Per i brani in <strong>Music</strong> puoi selezionare la cartella. Se Android non permette di selezionare la cartella <strong>Download</strong>, usa il pulsante dedicato qui sotto e seleziona i brani presenti in Download (anche tutti insieme, se il selettore lo consente). CourtSide li abbinerà solo ai riferimenti di Download, senza confonderli con file omonimi in Music.</div>
+    <div class="playlist-card" style="margin-bottom:10px"><div class="card-kicker">STATO IMPORTAZIONE</div><h3 id="allsports-linked-count">${groups.length} file fisici ancora da collegare</h3><div id="allsports-missing-list" class="track-pick-list">${groups.slice(0,8).map((item) => `<div class="track-pick"><span>${escapeHtml(item.filename)}</span><small>${escapeHtml(item.sourcePath.replace('/storage/emulated/0/',''))}</small></div>`).join('')}${groups.length>8?`<div class="hint">…e altri ${groups.length-8} file</div>`:''}</div></div>
     <div class="form-grid">
-      <button class="btn btn-primary" type="button" data-allsports-folder>SELEZIONA CARTELLA AUDIO</button>
-      <button class="btn btn-quiet" type="button" data-allsports-files>SELEZIONA FILE SINGOLI</button>
+      <button class="btn btn-primary" type="button" data-allsports-folder>SELEZIONA CARTELLA MUSIC</button>
+      <button class="btn btn-quiet" type="button" data-allsports-download>SELEZIONA BRANI DA DOWNLOAD</button>
     </div>
-    <p class="hint">Il metodo cartella conserva i percorsi interni e distingue anche i brani con lo stesso nome. Selezionando file singoli, i nomi duplicati potrebbero richiedere un passaggio aggiuntivo.</p>
+    <p class="hint">Per Download non serve scegliere la cartella: puoi selezionare i file audio uno o più alla volta. Se selezioni un file alla volta, riapri questo pulsante per il successivo. I brani già collegati non verranno duplicati.</p>
     <div id="allsports-link-complete" class="modal-note hidden" style="margin-top:10px">Tutti i file audio sono stati collegati. Puoi chiudere questa finestra e provare i pulsanti.</div>
   `, {footerHtml: '<button class="btn btn-quiet" data-close-modal>CHIUDI</button>'});
   $('[data-allsports-folder]', modal).addEventListener('click', () => $('#allsports-audio-folder-picker').click());
-  $('[data-allsports-files]', modal).addEventListener('click', () => $('#allsports-audio-file-picker').click());
+  $('[data-allsports-download]', modal).addEventListener('click', () => $('#allsports-download-file-picker').click());
   updateAllSportsLinkerModal(modal);
 }
-async function linkAllSportsAudioFiles(fileList) {
-  const files = [...(fileList || [])].filter((file) => file && (file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|mp4)$/i.test(file.name)));
+async function linkAllSportsAudioFiles(fileList, sourceRoot = '') {
+  const files = [...(fileList || [])].filter((file) => file && ((file.type || '').startsWith('audio/') || /\.(mp3|wav|m4a|aac|mp4)$/i.test(file.name)));
   if (!files.length) return toast('Non sono stati selezionati file audio.', 'error');
-  const groups = allSportsAudioGroups();
-  if (!groups.length) return;
+  const allGroups = allSportsAudioGroups();
+  const rootKey = normalizeAudioMatchPath(sourceRoot);
+  const groups = rootKey
+    ? allGroups.filter((group) => normalizeAudioMatchPath(group.sourcePath).includes(`/${rootKey}/`))
+    : allGroups;
+  if (!groups.length) return toast(rootKey ? `Non risultano file mancanti nella cartella ${sourceRoot}.` : 'Tutti i file audio sono già collegati.', 'success');
   const expectedBasenameCounts = new Map();
   groups.forEach((group) => {
     const key = normalizeAudioMatchPath(group.filename);
@@ -1015,13 +1019,19 @@ async function linkAllSportsAudioFiles(fileList) {
   const candidates = files.map((file) => ({file, relative: normalizeAudioMatchPath(file.webkitRelativePath || file.name), basename: normalizeAudioMatchPath(file.name)}));
   const usedFiles = new Set();
   let linked = 0;
-  const linkedKeys = new Set();
   for (const group of groups) {
-    const expected = normalizeAudioMatchPath(group.sourcePath.replace('/storage/emulated/0/', ''));
-    let matches = candidates.filter((candidate) => !usedFiles.has(candidate.file) && (expected === candidate.relative || expected.endsWith('/' + candidate.relative) || candidate.relative.endsWith('/' + expected)));
-    if (matches.length !== 1) {
-      const basenameKey = normalizeAudioMatchPath(group.filename);
+    const basenameKey = normalizeAudioMatchPath(group.filename);
+    let matches = [];
+    if (rootKey) {
+      // When the user explicitly selects files from Download, scope matching to
+      // Download references only. This prevents same-named Music files being linked by mistake.
       if ((expectedBasenameCounts.get(basenameKey) || 0) === 1) {
+        matches = candidates.filter((candidate) => !usedFiles.has(candidate.file) && candidate.basename === basenameKey);
+      }
+    } else {
+      const expected = normalizeAudioMatchPath(group.sourcePath.replace('/storage/emulated/0/', ''));
+      matches = candidates.filter((candidate) => !usedFiles.has(candidate.file) && (expected === candidate.relative || expected.endsWith('/' + candidate.relative) || candidate.relative.endsWith('/' + expected)));
+      if (matches.length !== 1 && (expectedBasenameCounts.get(basenameKey) || 0) === 1) {
         matches = candidates.filter((candidate) => !usedFiles.has(candidate.file) && candidate.basename === basenameKey);
       }
     }
@@ -1041,7 +1051,6 @@ async function linkAllSportsAudioFiles(fileList) {
         delete track._buffer;
       }
       linked++;
-      linkedKeys.add(group.audioKey);
     } catch (error) {
       toast(`Errore su ${file.name}: ${error.message}`, 'error');
     }
@@ -1056,6 +1065,7 @@ async function linkAllSportsAudioFiles(fileList) {
     setTimeout(() => { if ($('#modal-root .modal')) closeModal(); }, 900);
   }
 }
+
 async function importAllSportsConfig(file) {
   try {
     const pack = JSON.parse(await file.text());
@@ -1221,7 +1231,7 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && players.size) requestWakeLock(); });
   $('#backup-file-picker').addEventListener('change', (event) => { const file = event.target.files?.[0]; if (file) importBackup(file); event.target.value = ''; });
   $('#allsports-audio-folder-picker').addEventListener('change', (event) => { linkAllSportsAudioFiles(event.target.files); event.target.value = ''; });
-  $('#allsports-audio-file-picker').addEventListener('change', (event) => { linkAllSportsAudioFiles(event.target.files); event.target.value = ''; });
+  $('#allsports-download-file-picker').addEventListener('change', (event) => { linkAllSportsAudioFiles(event.target.files, 'Download'); event.target.value = ''; });
   $('#open-allsports-linker')?.addEventListener('click', openAllSportsAudioLinker);
 }
 
